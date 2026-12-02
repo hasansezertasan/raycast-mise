@@ -13,7 +13,7 @@ import {
   Toast,
   useNavigation,
 } from "@raycast/api";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { showFailureToast } from "@raycast/utils";
 import { useState } from "react";
 import { ProjectDropdown } from "./components/ProjectDropdown";
@@ -208,9 +208,11 @@ function reportLostTrust(toast: Toast, lost: string[] | undefined, cwd: string |
  */
 async function localWriteTarget(cwd: string): Promise<string | undefined> {
   // `mise config ls` lists the highest precedence first
-  // a file directly in the folder counts too, for a project such as /work/.config with its own mise.toml
+  // a mise.toml-style file directly in the folder counts too, for a project such as /work/.config;
+  // a bare config.toml there (as in /work/.mise) belongs to the parent folder
   const own = (await listConfigFiles(cwd).catch(() => [])).filter(
-    (f) => configRoot(f.path) === cwd || dirname(f.path) === cwd,
+    (f) =>
+      configRoot(f.path) === cwd || (dirname(f.path) === cwd && /^\.?mise(\.[^/\\]+)?\.toml$/.test(basename(f.path))),
   );
   return own.at(-1)?.path;
 }

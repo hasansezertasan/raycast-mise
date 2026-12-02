@@ -307,6 +307,8 @@ export interface UsageFlag {
   negate?: string;
   /** present when the flag takes a value */
   arg?: UsageArg;
+  /** a flag that can be repeated, such as -vvv; the task gets how many times it was passed */
+  count?: boolean;
   /** an environment variable that can give the value instead */
   env?: string;
 }

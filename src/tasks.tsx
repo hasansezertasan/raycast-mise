@@ -91,6 +91,12 @@ export function buildTaskArgs(spec: UsageSpec, values: Record<string, string | b
   const flags: string[] = [];
   for (const flag of spec.flags) {
     const value = values[`flag:${flag.name}`];
+    if (flag.count) {
+      // long form, repeated: mise reads a leading short cluster such as -vvv as a positional value
+      const times = parseInt(String(value ?? ""), 10) || 0;
+      for (let i = 0; i < times; i++) flags.push(flagToken(flag));
+      continue;
+    }
     if (!flag.arg) {
       const defaultOn = asArray(flag.default).join(" ") === "true";
       if (value === true && !defaultOn) flags.push(flagToken(flag));
@@ -198,8 +204,9 @@ function TaskArgsForm({
         next[`arg:${arg.name}`] = "Required";
     }
     for (const flag of spec.flags) {
-      if (flag.arg && flag.required && !flag.env && !String(values[`flag:${flag.name}`] ?? "").trim())
-        next[`flag:${flag.name}`] = "Required";
+      const text = String(values[`flag:${flag.name}`] ?? "").trim();
+      if (flag.count && text && !/^\d+$/.test(text)) next[`flag:${flag.name}`] = "Enter a whole number";
+      else if (flag.arg && flag.required && !flag.env && !text) next[`flag:${flag.name}`] = "Required";
     }
     setErrors(next);
     if (Object.keys(next).length > 0) return;
@@ -220,6 +227,19 @@ function TaskArgsForm({
       {spec.flags.map((flag) => {
         const id = `flag:${flag.name}`;
         const def = asArray(flag.default).join(" ");
+        if (flag.count) {
+          return (
+            <Form.TextField
+              key={id}
+              id={id}
+              title={flagTitle(flag)}
+              placeholder="0"
+              info={[flag.help, "How many times to pass the flag, e.g. 3 for -vvv."].filter(Boolean).join("\n")}
+              error={errors[id] || undefined}
+              onChange={clear(id)}
+            />
+          );
+        }
         if (!flag.arg && def === "true" && !flag.negate) {
           // on by default and the spec gives no way to turn it off
           return <Form.Description key={id} title={flagTitle(flag)} text={`${flag.help ?? flag.name} (always on)`} />;
