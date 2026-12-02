@@ -434,13 +434,19 @@ export async function getTrustStatus(cwd: string): Promise<{ path: string; trust
  *
  * A settings write changes one file. When more than one file lost its trust, something else changed the others
  * meanwhile, and nothing tells which one this write made, so none is trusted again automatically.
+ *
+ * Returns undefined when a trust check failed, so whether the write cost any trust is unknown.
  */
-export async function keepingTrust(cwd: string, write: () => Promise<unknown>): Promise<string[]> {
+export async function keepingTrust(cwd: string, write: () => Promise<unknown>): Promise<string[] | undefined> {
   const trusted = (list: { path: string; trusted: boolean }[]) => list.filter((t) => t.trusted).map((t) => t.path);
-  const before = trusted(await getTrustStatus(cwd).catch(() => []));
+  const probe = () => getTrustStatus(cwd).then(trusted, () => undefined);
+  const before = await probe();
   await write();
+  if (before === undefined) return undefined;
   if (before.length === 0) return [];
-  const after = new Set(trusted(await getTrustStatus(cwd).catch(() => [])));
+  const afterList = await probe();
+  if (afterList === undefined) return undefined;
+  const after = new Set(afterList);
   const lost = before.filter((path) => !after.has(path));
   if (lost.length !== 1 || !getPreferenceValues<Preferences>().trustOwnEdits) return lost;
   const failed: string[] = [];

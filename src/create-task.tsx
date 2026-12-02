@@ -43,10 +43,11 @@ export function CreateTaskForm({ project: initialProject, onCreated }: CreateTas
   const [isSaving, setIsSaving] = useState(false);
 
   // only the selected project's tasks, so a dependency from the previous project cannot be picked
-  const { data: existing = [], isLoading } = useProjectPromise(
-    (cwd: string | undefined) => listTasks(cwd, true),
-    projectCwd(project),
-  );
+  const {
+    data: existing = [],
+    isLoading,
+    error: loadError,
+  } = useProjectPromise((cwd: string | undefined) => listTasks(cwd, true), projectCwd(project));
   const known = projects.some((p) => p.id === project);
 
   async function submit(values: FormValues, openAfter: boolean) {
@@ -54,6 +55,15 @@ export function CreateTaskForm({ project: initialProject, onCreated }: CreateTas
     const error = validateTaskName(name, values.kind);
     if (error) {
       setNameError(error);
+      return;
+    }
+    // the dependencies are checked against the project's tasks, so wait until they are known
+    if (values.depends.length > 0 && (isLoading || loadError)) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: isLoading ? "Still loading the project's tasks" : "Could not load the project's tasks",
+        message: "Try again to keep the dependencies.",
+      });
       return;
     }
     setIsSaving(true);

@@ -51,13 +51,15 @@ export default function Command() {
   const cwd = projectCwd(project);
   const { isLoading, data, error, revalidate } = useProjectPromise(loadStatus, cwd);
   // Raycast unloads a menu-bar command once it stops loading, so stay loading while a command runs
-  const [isBusy, setIsBusy] = useState(false);
+  // a count, so the first of two overlapping commands to finish does not end the loading state
+  const [activeCommands, setActiveCommands] = useState(0);
+  const isBusy = activeCommands > 0;
 
   const problems = (data?.missing.length ?? 0) + (error ? 1 : 0);
   const running = data?.daemons.filter((d) => /running|up|ready/i.test(d.status)).length ?? 0;
 
   async function runInBackground(args: string[], progress: string, done: string, failed: string, inCwd?: string) {
-    setIsBusy(true);
+    setActiveCommands((n) => n + 1);
     const toast = await showToast({ style: Toast.Style.Animated, title: progress });
     try {
       await runMise(args, { cwd: inCwd });
@@ -67,7 +69,7 @@ export default function Command() {
       toast.hide();
       await showFailureToast(e, { title: failed });
     } finally {
-      setIsBusy(false);
+      setActiveCommands((n) => n - 1);
     }
     revalidate();
   }

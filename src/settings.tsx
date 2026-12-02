@@ -13,12 +13,12 @@ import {
   Toast,
   useNavigation,
 } from "@raycast/api";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { showFailureToast } from "@raycast/utils";
 import { useState } from "react";
 import { ProjectDropdown } from "./components/ProjectDropdown";
 import { StateEmptyView } from "./lib/empty-view";
-import { globalConfigDir, listConfigFiles, runMise } from "./lib/mise";
+import { globalConfigDir, globalConfigFileOverride, listConfigFiles, runMise } from "./lib/mise";
 import { configRoot, tildify } from "./lib/projects";
 import {
   editableValue,
@@ -145,7 +145,7 @@ async function resetSetting(row: SettingRow, cwd: string | undefined, onDone: ()
   const local = !isGlobalConfig(row.source);
   const writable = local
     ? Boolean(cwd && row.source && row.source === (await localWriteTarget(cwd)))
-    : !row.source || row.source === join(globalConfigDir(), "config.toml");
+    : !row.source || row.source === globalConfigFile();
   if (!writable) {
     await showToast({
       style: Toast.Style.Failure,
@@ -178,7 +178,11 @@ async function resetSetting(row: SettingRow, cwd: string | undefined, onDone: ()
  * In paranoid mode, `mise settings set --local` makes mise stop trusting the file it writes.
  * Say so on the success toast, with an action to trust it again.
  */
-function reportLostTrust(toast: Toast, lost: string[], cwd: string | undefined, onDone: () => void) {
+function reportLostTrust(toast: Toast, lost: string[] | undefined, cwd: string | undefined, onDone: () => void) {
+  if (lost === undefined) {
+    toast.message = "Could not check whether mise still trusts the project config";
+    return;
+  }
   if (lost.length === 0) return;
   toast.message = `mise no longer trusts ${lost.map(tildify).join(", ")} (paranoid mode)`;
   toast.primaryAction = {
@@ -204,12 +208,21 @@ function reportLostTrust(toast: Toast, lost: string[], cwd: string | undefined, 
  */
 async function localWriteTarget(cwd: string): Promise<string | undefined> {
   // `mise config ls` lists the highest precedence first
-  const own = (await listConfigFiles(cwd).catch(() => [])).filter((f) => configRoot(f.path) === cwd);
+  // a file directly in the folder counts too, for a project such as /work/.config with its own mise.toml
+  const own = (await listConfigFiles(cwd).catch(() => [])).filter(
+    (f) => configRoot(f.path) === cwd || dirname(f.path) === cwd,
+  );
   return own.at(-1)?.path;
+}
+
+/** The file `mise settings set/unset` writes without --local. */
+function globalConfigFile(): string {
+  return globalConfigFileOverride() ?? join(globalConfigDir(), "config.toml");
 }
 
 function isGlobalConfig(source?: string): boolean {
   if (!source) return true;
+  if (source === globalConfigFileOverride()) return true;
   // anchored to the global folder, so a project's own .config/mise/config.toml is not mistaken for it
   return source.startsWith(globalConfigDir() + sep);
 }

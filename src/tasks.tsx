@@ -100,7 +100,8 @@ export function buildTaskArgs(spec: UsageSpec, values: Record<string, string | b
     }
     const text = typeof value === "string" ? value.trim() : "";
     if (!text) continue;
-    for (const item of flag.var ? words(text) : [text]) flags.push(flagToken(flag), item);
+    // attached (`--flag=value`), so a value that starts with `-` is not read as another flag
+    for (const item of flag.var ? words(text) : [text]) flags.push(`${flagToken(flag)}=${item}`);
   }
 
   const positional: string[] = [];

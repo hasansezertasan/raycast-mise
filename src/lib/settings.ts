@@ -62,8 +62,16 @@ export function editableValue(row: SettingRow): string {
   return formatSettingValue(row.value);
 }
 
-/** Runs `mise settings <action>`; returns the project config files the write made lose their trust. */
-async function writeSetting(action: "set" | "unset", rest: string[], local: boolean, cwd?: string): Promise<string[]> {
+/**
+ * Runs `mise settings <action>`; returns the project config files the write made lose their trust,
+ * or undefined when that could not be checked.
+ */
+async function writeSetting(
+  action: "set" | "unset",
+  rest: string[],
+  local: boolean,
+  cwd?: string,
+): Promise<string[] | undefined> {
   const run = () => runMise(["settings", action, ...(local ? ["--local"] : []), ...rest], { cwd });
   if (local && cwd) return keepingTrust(cwd, run);
   await run();

@@ -21,9 +21,12 @@ export function envGroup(entry: MiseEnvEntry): EnvGroup {
   return "other";
 }
 
-/** `export KEY="value"` with the characters that are special inside double quotes escaped. */
+/**
+ * `export KEY="value"` with the characters that are special inside double quotes escaped.
+ * Newlines stay literal: a shell keeps them inside double quotes, while `\n` would stay a backslash and an n.
+ */
 export function toExport(name: string, value: string): string {
-  const escaped = value.replace(/[\\"$`]/g, "\\$&").replace(/\n/g, "\\n");
+  const escaped = value.replace(/[\\"$`]/g, "\\$&");
   return `export ${name}="${escaped}"`;
 }
 
