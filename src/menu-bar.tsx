@@ -29,7 +29,10 @@ async function loadStatus(cwd: string | undefined): Promise<Status> {
   );
   const [outdated, daemons, update] = await Promise.all([
     listOutdated(cwd)
-      .then((o) => Object.values(o).map(({ name, current, latest }) => ({ name, current, latest })))
+      // keyed by tool name; recent mise also repeats it as `name`, older output may not
+      .then((o) =>
+        Object.entries(o).map(([key, { name, current, latest }]) => ({ name: name || key, current, latest })),
+      )
       .catch(() => []),
     // daemons are experimental and per project: show them only when they work
     cwd ? listDaemons(cwd).catch(() => [] as MiseDaemon[]) : Promise.resolve([] as MiseDaemon[]),
