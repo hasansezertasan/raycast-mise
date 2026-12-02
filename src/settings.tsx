@@ -18,8 +18,8 @@ import { showFailureToast } from "@raycast/utils";
 import { useState } from "react";
 import { ProjectDropdown } from "./components/ProjectDropdown";
 import { StateEmptyView } from "./lib/empty-view";
-import { globalConfigDir, runMise } from "./lib/mise";
-import { tildify } from "./lib/projects";
+import { globalConfigDir, listConfigFiles, runMise } from "./lib/mise";
+import { configRoot, tildify } from "./lib/projects";
 import {
   editableValue,
   formatSettingValue,
@@ -140,12 +140,11 @@ export default function Command() {
 }
 
 async function resetSetting(row: SettingRow, cwd: string | undefined, onDone: () => void) {
-  // `mise settings unset` can only edit the global config or the nearest project config (--local),
-  // so a setting defined anywhere else has to be removed by hand
-  // `mise settings unset` edits ~/.config/mise/config.toml (global) or the nearest project config (--local)
+  // `mise settings unset` edits ~/.config/mise/config.toml (global) or one config file of the project folder
+  // (--local), so a setting defined anywhere else has to be removed by hand
   const local = !isGlobalConfig(row.source);
   const writable = local
-    ? Boolean(cwd && row.source && isNearestProjectConfig(row.source, cwd))
+    ? Boolean(cwd && row.source && row.source === (await localWriteTarget(cwd)))
     : !row.source || row.source === join(globalConfigDir(), "config.toml");
   if (!writable) {
     await showToast({
@@ -199,12 +198,14 @@ function reportLostTrust(toast: Toast, lost: string[], cwd: string | undefined, 
   };
 }
 
-/** A config file of the project folder itself (not a parent folder, not a local or env-specific file). */
-function isNearestProjectConfig(source: string, cwd: string): boolean {
-  const relative = source.startsWith(cwd + sep) ? source.slice(cwd.length + 1).replace(/\\/g, "/") : "";
-  return ["mise.toml", ".mise.toml", ".config/mise.toml", ".config/mise/config.toml", ".mise/config.toml"].includes(
-    relative,
-  );
+/**
+ * The file `mise settings set/unset --local` writes: the lowest-precedence config file of the project folder
+ * itself. With both mise.toml and .mise.toml it is mise.toml, although a value in .mise.toml wins.
+ */
+async function localWriteTarget(cwd: string): Promise<string | undefined> {
+  // `mise config ls` lists the highest precedence first
+  const own = (await listConfigFiles(cwd).catch(() => [])).filter((f) => configRoot(f.path) === cwd);
+  return own.at(-1)?.path;
 }
 
 function isGlobalConfig(source?: string): boolean {

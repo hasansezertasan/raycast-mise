@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { environment, getPreferenceValues } from "@raycast/api";
 import { mkdirSync } from "node:fs";
@@ -97,9 +97,25 @@ function miseEnv(bin: string, extra?: Record<string, string>): NodeJS.ProcessEnv
   };
 }
 
+/** `~/x` → `/Users/me/x`; mise prints home-relative paths this way and accepts them in its variables. */
+export function expandHome(path: string): string {
+  return path.replace(/^~(?=$|[\\/])/, homedir());
+}
+
+/** A path from an environment variable: unset when empty, like mise does, home-expanded and normalized. */
+function envPath(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  return value ? resolve(expandHome(value)) : undefined;
+}
+
 /** The global config folder: MISE_CONFIG_DIR, else $XDG_CONFIG_HOME/mise, else ~/.config/mise. */
 export function globalConfigDir(): string {
-  return process.env.MISE_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "mise");
+  return envPath("MISE_CONFIG_DIR") ?? join(envPath("XDG_CONFIG_HOME") ?? join(homedir(), ".config"), "mise");
+}
+
+/** A global config file that replaces the usual one (MISE_GLOBAL_CONFIG_FILE, or its old name MISE_CONFIG_FILE). */
+export function globalConfigFileOverride(): string | undefined {
+  return envPath("MISE_GLOBAL_CONFIG_FILE") ?? envPath("MISE_CONFIG_FILE");
 }
 
 /**
@@ -273,6 +289,8 @@ export interface UsageArg {
   default?: string | string[];
   choices?: { choices: string[] };
   hide?: boolean;
+  /** an environment variable that can give the value instead */
+  env?: string;
 }
 
 export interface UsageFlag {
@@ -289,6 +307,8 @@ export interface UsageFlag {
   negate?: string;
   /** present when the flag takes a value */
   arg?: UsageArg;
+  /** an environment variable that can give the value instead */
+  env?: string;
 }
 
 export interface MiseTaskInfo extends MiseTask {
@@ -399,7 +419,8 @@ export async function getTrustStatus(cwd: string): Promise<{ path: string; trust
     .map((line) => {
       const idx = line.lastIndexOf(": ");
       if (idx === -1) return undefined;
-      return { path: line.slice(0, idx), trusted: line.slice(idx + 2).trim() === "trusted" };
+      // mise prints paths under the home folder as ~/…, which `mise trust <path>` does not expand
+      return { path: expandHome(line.slice(0, idx)), trusted: line.slice(idx + 2).trim() === "trusted" };
     })
     .filter((x): x is { path: string; trusted: boolean } => Boolean(x));
 }
@@ -410,6 +431,9 @@ export async function getTrustStatus(cwd: string): Promise<{ path: string; trust
  * In paranoid mode mise ties the trust of a file to its content, and some writes (`mise settings set --local`)
  * do not renew it. A file trusted just before the write is trusted again when `trustOwnEdits` is on; a file
  * already untrusted is left alone, since it may hold changes nobody reviewed.
+ *
+ * A settings write changes one file. When more than one file lost its trust, something else changed the others
+ * meanwhile, and nothing tells which one this write made, so none is trusted again automatically.
  */
 export async function keepingTrust(cwd: string, write: () => Promise<unknown>): Promise<string[]> {
   const trusted = (list: { path: string; trusted: boolean }[]) => list.filter((t) => t.trusted).map((t) => t.path);
@@ -418,7 +442,7 @@ export async function keepingTrust(cwd: string, write: () => Promise<unknown>): 
   if (before.length === 0) return [];
   const after = new Set(trusted(await getTrustStatus(cwd).catch(() => [])));
   const lost = before.filter((path) => !after.has(path));
-  if (lost.length === 0 || !getPreferenceValues<Preferences>().trustOwnEdits) return lost;
+  if (lost.length !== 1 || !getPreferenceValues<Preferences>().trustOwnEdits) return lost;
   const failed: string[] = [];
   for (const path of lost) await runMise(["trust", path], { cwd }).catch(() => failed.push(path));
   return failed;

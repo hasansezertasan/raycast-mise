@@ -1,5 +1,6 @@
 import { Color, Icon, launchCommand, LaunchType, MenuBarExtra, open, showHUD, showToast, Toast } from "@raycast/api";
 import { showFailureToast } from "@raycast/utils";
+import { useState } from "react";
 import {
   checkMiseUpdate,
   listCurrentTools,
@@ -49,39 +50,36 @@ export default function Command() {
   const { project, setProject, projects, isLoadingProjects } = useProject();
   const cwd = projectCwd(project);
   const { isLoading, data, error, revalidate } = useProjectPromise(loadStatus, cwd);
+  // Raycast unloads a menu-bar command once it stops loading, so stay loading while a command runs
+  const [isBusy, setIsBusy] = useState(false);
 
   const problems = (data?.missing.length ?? 0) + (error ? 1 : 0);
   const running = data?.daemons.filter((d) => /running|up|ready/i.test(d.status)).length ?? 0;
 
-  async function installMissing() {
-    const toast = await showToast({ style: Toast.Style.Animated, title: "Installing missing tools…" });
+  async function runInBackground(args: string[], progress: string, done: string, failed: string, inCwd?: string) {
+    setIsBusy(true);
+    const toast = await showToast({ style: Toast.Style.Animated, title: progress });
     try {
-      await runMise(["install"], { cwd });
+      await runMise(args, { cwd: inCwd });
       toast.hide();
-      await showHUD("Installed missing tools");
+      await showHUD(done);
     } catch (e) {
       toast.hide();
-      await showFailureToast(e, { title: "mise install failed" });
+      await showFailureToast(e, { title: failed });
+    } finally {
+      setIsBusy(false);
     }
     revalidate();
   }
 
-  async function updateMise() {
-    const toast = await showToast({ style: Toast.Style.Animated, title: "Updating mise…" });
-    try {
-      await runMise(["self-update", "--yes"]);
-      toast.hide();
-      await showHUD("Updated mise");
-    } catch (e) {
-      toast.hide();
-      await showFailureToast(e, { title: "mise self-update failed" });
-    }
-    revalidate();
-  }
+  const installMissing = () =>
+    runInBackground(["install"], "Installing missing tools…", "Installed missing tools", "mise install failed", cwd);
+  const updateMise = () =>
+    runInBackground(["self-update", "--yes"], "Updating mise…", "Updated mise", "mise self-update failed");
 
   return (
     <MenuBarExtra
-      isLoading={isLoading || isLoadingProjects}
+      isLoading={isLoading || isLoadingProjects || isBusy}
       icon={{ source: Icon.Hammer, tintColor: problems > 0 ? Color.Red : undefined }}
       title={problems > 0 ? String(problems) : undefined}
       tooltip={`mise: ${projectLabel(project)}`}

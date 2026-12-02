@@ -13,7 +13,11 @@ export default function Command() {
     },
   });
 
-  const { data: update } = usePromise(() => checkMiseUpdate().catch(() => undefined));
+  const { data: update, revalidate: recheckUpdate } = usePromise(() => checkMiseUpdate().catch(() => undefined));
+  const reload = () => {
+    revalidate();
+    recheckUpdate();
+  };
 
   const notice = update
     ? `\n\n> mise ${update.latest} is available (you have ${update.current}).` +
@@ -35,7 +39,14 @@ export default function Command() {
             <Action.Push
               title="Update Mise"
               icon={Icon.ArrowUpCircle}
-              target={<StreamedRun title="mise self-update" args={["self-update", "--yes"]} project={GLOBAL_PROJECT} />}
+              target={
+                <StreamedRun
+                  title="mise self-update"
+                  args={["self-update", "--yes"]}
+                  project={GLOBAL_PROJECT}
+                  onSuccess={reload}
+                />
+              }
             />
           ) : null}
           {update && !update.canSelfUpdate ? (
@@ -58,7 +69,7 @@ export default function Command() {
             title="Reload"
             icon={Icon.ArrowClockwise}
             shortcut={Keyboard.Shortcut.Common.Refresh}
-            onAction={revalidate}
+            onAction={reload}
           />
         </ActionPanel>
       }

@@ -63,7 +63,8 @@ export function CreateTaskForm({ project: initialProject, onCreated }: CreateTas
         name,
         description: values.description.trim() || undefined,
         run: values.run,
-        depends: values.depends,
+        // the picker keeps tags picked before the project changed; keep only this project's tasks
+        depends: values.depends.filter((d) => existing.some((t) => t.name === d)),
         hide: values.hide,
         cwd: projectCwd(values.project),
       });

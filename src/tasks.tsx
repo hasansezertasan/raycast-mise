@@ -42,9 +42,34 @@ function asArray(value: string | string[] | undefined): string[] {
   return Array.isArray(value) ? value : [value];
 }
 
-/** Splits on whitespace; good enough for list-valued args and flags. */
-function words(text: string): string[] {
-  return text.split(/\s+/).filter(Boolean);
+/**
+ * Splits the value of a list-valued arg or flag on whitespace, like a shell: quotes keep spaces in a value
+ * (`a 'b c'` is two values). Backslashes stay as they are, so Windows paths keep working.
+ */
+export function words(text: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let started = false;
+  let quote: string | undefined;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === quote) quote = undefined;
+      else current += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      started = true;
+    } else if (/\s/.test(c)) {
+      if (started) out.push(current);
+      current = "";
+      started = false;
+    } else {
+      current += c;
+      started = true;
+    }
+  }
+  if (started) out.push(current);
+  return out;
 }
 
 // ---------- Form generated from a task's usage spec ----------
@@ -90,6 +115,12 @@ export function buildTaskArgs(spec: UsageSpec, values: Record<string, string | b
   return [...flags, ...(needsSeparator ? ["--"] : []), ...positional];
 }
 
+function withEnvHint(help: string | undefined, env: string | undefined): string | undefined {
+  if (!env) return help;
+  const hint = `Leave empty to use $${env}.`;
+  return help ? `${help}\n${hint}` : hint;
+}
+
 function UsageField({ id, title, arg, defaultValue, info, error, onChange }: UsageFieldProps) {
   const choices = arg.choices?.choices;
   if (choices && choices.length > 0) {
@@ -113,7 +144,7 @@ function UsageField({ id, title, arg, defaultValue, info, error, onChange }: Usa
     <Form.TextField
       id={id}
       title={title}
-      placeholder={arg.required ? "Required" : "Optional"}
+      placeholder={arg.required && !arg.env ? "Required" : "Optional"}
       defaultValue={defaultValue}
       info={info}
       error={error}
@@ -142,7 +173,9 @@ interface RunMode {
 const PLAIN_RUN: RunMode = { prefix: ["run"] };
 
 function runTarget(task: string, mode: RunMode, extra: string[], cwd: string | undefined, project: string) {
-  const args = [...mode.prefix, task, ...extra];
+  // `mise watch` reads flags after the task name as its own options; task arguments go after `--`
+  const isWatch = mode.prefix[0] === "watch";
+  const args = [...mode.prefix, task, ...(isWatch && extra.length > 0 ? ["--"] : []), ...extra];
   return <StreamedRun title={`mise ${args.join(" ")}`} args={args} cwd={cwd} env={mode.env} project={project} />;
 }
 
@@ -158,11 +191,13 @@ function TaskArgsForm({
 
   function submit(values: Record<string, string | boolean>) {
     const next: Record<string, string> = {};
+    // a value backed by an environment variable may be left empty: mise reads the variable, or says it is missing
     for (const arg of spec.args) {
-      if (arg.required && !String(values[`arg:${arg.name}`] ?? "").trim()) next[`arg:${arg.name}`] = "Required";
+      if (arg.required && !arg.env && !String(values[`arg:${arg.name}`] ?? "").trim())
+        next[`arg:${arg.name}`] = "Required";
     }
     for (const flag of spec.flags) {
-      if (flag.arg && flag.required && !String(values[`flag:${flag.name}`] ?? "").trim())
+      if (flag.arg && flag.required && !flag.env && !String(values[`flag:${flag.name}`] ?? "").trim())
         next[`flag:${flag.name}`] = "Required";
     }
     setErrors(next);
@@ -204,9 +239,9 @@ function TaskArgsForm({
             key={id}
             id={id}
             title={flagTitle(flag)}
-            arg={{ ...flag.arg, required: flag.required }}
+            arg={{ ...flag.arg, required: flag.required, env: flag.env }}
             defaultValue={def}
-            info={flag.help}
+            info={withEnvHint(flag.help, flag.env)}
             error={errors[id] || undefined}
             onChange={clear(id)}
           />
@@ -221,7 +256,7 @@ function TaskArgsForm({
             title={arg.var ? `${arg.name} (Multiple)` : arg.name}
             arg={arg}
             defaultValue={asArray(arg.default).join(" ")}
-            info={arg.help}
+            info={withEnvHint(arg.help, arg.env)}
             error={errors[id] || undefined}
             onChange={clear(id)}
           />

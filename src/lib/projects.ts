@@ -2,7 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, sep } from "node:path";
 import { LocalStorage } from "@raycast/api";
-import { globalConfigDir, listTrackedConfigs } from "./mise";
+import { globalConfigDir, globalConfigFileOverride, listTrackedConfigs } from "./mise";
 
 /** Sentinel for "no project": mise runs in the home directory and sees only global config. */
 export const GLOBAL_PROJECT = "__global__";
@@ -75,6 +75,7 @@ export async function removeAddedProject(path: string): Promise<void> {
 export async function loadProjects(): Promise<Project[]> {
   const home = homedir();
   const globalDir = globalConfigDir();
+  const globalFile = globalConfigFileOverride();
   const [added, tracked] = await Promise.all([getAddedProjects(), listTrackedConfigs().catch(() => [] as string[])]);
 
   const seen = new Set<string>();
@@ -87,7 +88,7 @@ export async function loadProjects(): Promise<Project[]> {
   }
 
   const trackedRoots = tracked
-    .filter((config) => !config.startsWith(globalDir + sep) && !config.startsWith("/etc/"))
+    .filter((config) => config !== globalFile && !config.startsWith(globalDir + sep) && !config.startsWith("/etc/"))
     .map(configRoot)
     .filter((root) => root !== home && isDirectory(root))
     .sort((a, b) => a.localeCompare(b));
