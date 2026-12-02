@@ -291,6 +291,9 @@ export interface UsageArg {
   hide?: boolean;
   /** an environment variable that can give the value instead */
   env?: string;
+  /** how many values a variadic argument takes */
+  var_min?: number;
+  var_max?: number;
 }
 
 export interface UsageFlag {
@@ -309,16 +312,25 @@ export interface UsageFlag {
   arg?: UsageArg;
   /** a flag that can be repeated, such as -vvv; the task gets how many times it was passed */
   count?: boolean;
+  /** how many values a variadic flag takes */
+  var_min?: number;
+  var_max?: number;
   /** an environment variable that can give the value instead */
   env?: string;
 }
 
+/** A command of a task's usage spec: the task itself, or a subcommand (`cmd "staging" { … }`). */
+export interface UsageCmd {
+  args?: UsageArg[];
+  flags?: UsageFlag[];
+  subcommands?: Record<string, UsageCmd>;
+  help?: string;
+  hide?: boolean;
+}
+
 export interface MiseTaskInfo extends MiseTask {
   usage_spec?: {
-    cmd?: {
-      args?: UsageArg[];
-      flags?: UsageFlag[];
-    };
+    cmd?: UsageCmd;
   };
 }
 

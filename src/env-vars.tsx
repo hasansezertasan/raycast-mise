@@ -19,6 +19,7 @@ import { ProjectDropdown } from "./components/ProjectDropdown";
 import {
   envGroup,
   hasSourceFile,
+  isMiseConfigFile,
   isMiseInstallPath,
   isPathKey,
   MASK,
@@ -116,7 +117,8 @@ export default function Command() {
               </ActionPanel.Section>
             ) : null}
             <ActionPanel.Section>
-              {hasSourceFile(entry) && !entry.tool ? (
+              {/* `mise unset` edits mise config files only, not an env file loaded with env._.file */}
+              {hasSourceFile(entry) && !entry.tool && isMiseConfigFile(entry.source) ? (
                 <Action
                   title="Unset Variable"
                   icon={Icon.Trash}

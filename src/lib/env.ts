@@ -1,6 +1,6 @@
-import { delimiter, join, sep } from "node:path";
+import { basename, delimiter, dirname, join, sep } from "node:path";
 import { homedir } from "node:os";
-import { MiseEnvEntry, runMise } from "./mise";
+import { globalConfigFileOverride, MiseEnvEntry, runMise } from "./mise";
 
 export const MASK = "••••••";
 
@@ -13,6 +13,20 @@ export function isPathKey(name: string): boolean {
 /** A source is a real config file path when mise reports a non-empty one. */
 export function hasSourceFile(entry: MiseEnvEntry): entry is MiseEnvEntry & { source: string } {
   return Boolean(entry.source);
+}
+
+/**
+ * Whether a variable's source is a mise config file, which `mise unset --file` can edit, rather than an env file
+ * loaded with `env._.file` (.env, JSON, YAML or TOML). `mise config ls` lists both kinds, so tell them apart by name.
+ */
+export function isMiseConfigFile(path: string): boolean {
+  const name = basename(path);
+  return (
+    /^\.?mise(\.[^/\\]+)?\.toml$/.test(name) ||
+    /^config(\.[^/\\]+)?\.toml$/.test(name) ||
+    (basename(dirname(path)) === "conf.d" && name.endsWith(".toml")) ||
+    path === globalConfigFileOverride()
+  );
 }
 
 export function envGroup(entry: MiseEnvEntry): EnvGroup {

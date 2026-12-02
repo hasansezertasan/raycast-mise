@@ -15,12 +15,22 @@ import {
 } from "@raycast/api";
 import { showFailureToast, useCachedPromise, useCachedState, usePromise } from "@raycast/utils";
 import { sep } from "node:path";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { ProjectDropdown } from "./components/ProjectDropdown";
 import { StreamedRun } from "./components/StreamedRun";
 import { CreateTaskForm } from "./create-task";
 import { StateEmptyView } from "./lib/empty-view";
-import { getTaskDeps, getTaskInfo, listTasks, runMise, type MiseTask, type UsageArg, type UsageFlag } from "./lib/mise";
+import {
+  getEnv,
+  getTaskDeps,
+  getTaskInfo,
+  listTasks,
+  runMise,
+  type MiseTask,
+  type UsageArg,
+  type UsageCmd,
+  type UsageFlag,
+} from "./lib/mise";
 import { projectLabel, tildify } from "./lib/projects";
 import { useProject } from "./lib/use-project";
 
@@ -74,9 +84,61 @@ export function words(text: string): string[] {
 
 // ---------- Form generated from a task's usage spec ----------
 
-interface UsageSpec {
+/** One command on the way to the one that runs: its fields, and the word that selects it. */
+export interface UsageLevel {
+  /** unique per command and used in field ids: "" for the task itself, "staging", "staging eu" */
+  key: string;
+  /** the subcommand word; undefined for the task itself */
+  word?: string;
   args: UsageArg[];
   flags: UsageFlag[];
+}
+
+/** A command the form can run, with the commands that lead to it. */
+export interface UsagePath {
+  key: string;
+  title: string;
+  levels: UsageLevel[];
+}
+
+function usageLevel(cmd: UsageCmd, key: string, word?: string): UsageLevel {
+  return {
+    key,
+    word,
+    args: (cmd.args ?? []).filter((a) => !a.hide),
+    flags: (cmd.flags ?? []).filter((f) => !f.hide),
+  };
+}
+
+/** The task and each of its subcommands (`cmd "staging" { … }`), depth first. */
+export function usagePaths(root: UsageCmd, task: string): UsagePath[] {
+  const out: UsagePath[] = [];
+  const walk = (cmd: UsageCmd, levels: UsageLevel[], path: string[]) => {
+    out.push({ key: path.join(" "), title: [task, ...path].join(" "), levels });
+    for (const [name, sub] of Object.entries(cmd.subcommands ?? {})) {
+      if (sub.hide) continue;
+      const next = [...path, name];
+      walk(sub, [...levels, usageLevel(sub, next.join(" "), name)], next);
+    }
+  };
+  walk(root, [usageLevel(root, "")], []);
+  return out;
+}
+
+const hasFields = (paths: UsagePath[]) =>
+  paths.length > 1 || paths.some((p) => p.levels.some((l) => l.args.length > 0 || l.flags.length > 0));
+
+type FormValue = string | boolean | string[];
+type FormValues = Record<string, FormValue>;
+
+const fieldId = (kind: "arg" | "flag", level: UsageLevel, name: string) => `${kind}:${level.key}:${name}`;
+
+/** The values of a field: a picked list, or its text split into words when the field takes several. */
+function fieldItems(value: FormValue | undefined, variadic?: boolean): string[] {
+  if (Array.isArray(value)) return value;
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) return [];
+  return variadic ? words(text) : [text];
 }
 
 function flagToken(flag: UsageFlag): string {
@@ -87,10 +149,10 @@ function flagTitle(flag: UsageFlag): string {
   return [...flag.short.map((s) => `-${s}`), ...flag.long.map((l) => `--${l}`)].join(", ");
 }
 
-export function buildTaskArgs(spec: UsageSpec, values: Record<string, string | boolean>): string[] {
+function levelArgs(level: UsageLevel, values: FormValues, env: Record<string, string | undefined>, isLast: boolean) {
   const flags: string[] = [];
-  for (const flag of spec.flags) {
-    const value = values[`flag:${flag.name}`];
+  for (const flag of level.flags) {
+    const value = values[fieldId("flag", level, flag.name)];
     if (flag.count) {
       // long form, repeated: mise reads a leading short cluster such as -vvv as a positional value
       const times = parseInt(String(value ?? ""), 10) || 0;
@@ -104,22 +166,78 @@ export function buildTaskArgs(spec: UsageSpec, values: Record<string, string | b
       if (value === false && defaultOn && flag.negate) flags.push(flag.negate);
       continue;
     }
-    const text = typeof value === "string" ? value.trim() : "";
-    if (!text) continue;
     // attached (`--flag=value`), so a value that starts with `-` is not read as another flag
-    for (const item of flag.var ? words(text) : [text]) flags.push(`${flagToken(flag)}=${item}`);
+    for (const item of fieldItems(value, flag.var)) flags.push(`${flagToken(flag)}=${item}`);
   }
 
-  const positional: string[] = [];
-  for (const arg of spec.args) {
-    const text = String(values[`arg:${arg.name}`] ?? "").trim();
-    if (arg.var) positional.push(...words(text));
-    else positional.push(text);
+  // undefined marks a blank single value, which keeps the place of the arguments after it
+  const positional: { value?: string; env?: string }[] = [];
+  for (const arg of level.args) {
+    const items = fieldItems(values[fieldId("arg", level, arg.name)], arg.var);
+    if (items.length > 0) positional.push(...items.map((value) => ({ value })));
+    else if (!arg.var) positional.push({ env: arg.env });
   }
-  while (positional.length > 0 && positional[positional.length - 1] === "") positional.pop();
+  while (positional.length > 0 && positional[positional.length - 1].value === undefined) positional.pop();
+  // a blank before a given value has to be passed; an empty string would override the variable backing it
+  const resolved = positional.map((p) => p.value ?? (p.env ? (env[p.env] ?? "") : ""));
 
-  const needsSeparator = positional.some((p) => p.startsWith("-"));
-  return [...flags, ...(needsSeparator ? ["--"] : []), ...positional];
+  const needsSeparator = isLast && resolved.some((p) => p.startsWith("-"));
+  return [...flags, ...(needsSeparator ? ["--"] : []), ...resolved];
+}
+
+/**
+ * The arguments after the task name: each command's flags and arguments, and the word of each subcommand.
+ * `env` resolves a blank environment-backed argument that cannot simply be left out.
+ */
+export function buildTaskArgs(
+  levels: UsageLevel[],
+  values: FormValues,
+  env: Record<string, string | undefined> = {},
+): string[] {
+  return levels.flatMap((level, i) => [
+    ...(level.word ? [level.word] : []),
+    ...levelArgs(level, values, env, i === levels.length - 1),
+  ]);
+}
+
+function countError(count: number, min?: number, max?: number): string | undefined {
+  if (min !== undefined && count < min) return `Enter at least ${min} values`;
+  if (max !== undefined && count > max) return `Enter at most ${max} values`;
+  return undefined;
+}
+
+/** Field errors for the selected command, keyed by field id. */
+function validate(levels: UsageLevel[], values: FormValues): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const level of levels) {
+    // a value backed by an environment variable may be left empty: mise reads the variable, or says it is missing
+    for (const arg of level.args) {
+      const id = fieldId("arg", level, arg.name);
+      const items = fieldItems(values[id], arg.var);
+      if (arg.required && !arg.env && items.length === 0) errors[id] = "Required";
+      else if (arg.var && items.length > 0) {
+        const error = countError(items.length, arg.var_min, arg.var_max);
+        if (error) errors[id] = error;
+      }
+    }
+    for (const flag of level.flags) {
+      const id = fieldId("flag", level, flag.name);
+      const value = values[id];
+      if (flag.count) {
+        if (typeof value === "string" && value.trim() && !/^\d+$/.test(value.trim()))
+          errors[id] = "Enter a whole number";
+        continue;
+      }
+      if (!flag.arg) continue;
+      const items = fieldItems(value, flag.var);
+      if (flag.required && !flag.env && items.length === 0) errors[id] = "Required";
+      else if (flag.var && items.length > 0) {
+        const error = countError(items.length, flag.var_min, flag.var_max);
+        if (error) errors[id] = error;
+      }
+    }
+  }
+  return errors;
 }
 
 function withEnvHint(help: string | undefined, env: string | undefined): string | undefined {
@@ -130,12 +248,28 @@ function withEnvHint(help: string | undefined, env: string | undefined): string 
 
 function UsageField({ id, title, arg, defaultValue, info, error, onChange }: UsageFieldProps) {
   const choices = arg.choices?.choices;
+  if (choices && choices.length > 0 && arg.var) {
+    return (
+      <Form.TagPicker
+        id={id}
+        title={title}
+        defaultValue={defaultValue.filter((d) => choices.includes(d))}
+        info={info}
+        error={error}
+        onChange={onChange}
+      >
+        {choices.map((c) => (
+          <Form.TagPicker.Item key={c} title={c} value={c} />
+        ))}
+      </Form.TagPicker>
+    );
+  }
   if (choices && choices.length > 0) {
     return (
       <Form.Dropdown
         id={id}
         title={title}
-        defaultValue={defaultValue || (arg.required ? choices[0] : "")}
+        defaultValue={defaultValue[0] || (arg.required ? choices[0] : "")}
         info={info}
         error={error}
         onChange={onChange}
@@ -152,7 +286,7 @@ function UsageField({ id, title, arg, defaultValue, info, error, onChange }: Usa
       id={id}
       title={title}
       placeholder={arg.required && !arg.env ? "Required" : "Optional"}
-      defaultValue={defaultValue}
+      defaultValue={defaultValue.join(" ")}
       info={info}
       error={error}
       onChange={onChange}
@@ -164,7 +298,7 @@ interface UsageFieldProps {
   id: string;
   title: string;
   arg: UsageArg;
-  defaultValue: string;
+  defaultValue: string[];
   info?: string;
   error?: string;
   onChange: () => void;
@@ -186,47 +320,20 @@ function runTarget(task: string, mode: RunMode, extra: string[], cwd: string | u
   return <StreamedRun title={`mise ${args.join(" ")}`} args={args} cwd={cwd} env={mode.env} project={project} />;
 }
 
-function TaskArgsForm({
-  task,
-  spec,
-  cwd,
-  project,
-  mode = PLAIN_RUN,
-}: ProjectProps & { task: string; spec: UsageSpec; mode?: RunMode }) {
-  const { push } = useNavigation();
-  const [errors, setErrors] = useState<Record<string, string>>({});
-
-  function submit(values: Record<string, string | boolean>) {
-    const next: Record<string, string> = {};
-    // a value backed by an environment variable may be left empty: mise reads the variable, or says it is missing
-    for (const arg of spec.args) {
-      if (arg.required && !arg.env && !String(values[`arg:${arg.name}`] ?? "").trim())
-        next[`arg:${arg.name}`] = "Required";
-    }
-    for (const flag of spec.flags) {
-      const text = String(values[`flag:${flag.name}`] ?? "").trim();
-      if (flag.count && text && !/^\d+$/.test(text)) next[`flag:${flag.name}`] = "Enter a whole number";
-      else if (flag.arg && flag.required && !flag.env && !text) next[`flag:${flag.name}`] = "Required";
-    }
-    setErrors(next);
-    if (Object.keys(next).length > 0) return;
-    push(runTarget(task, mode, buildTaskArgs(spec, values), cwd, project));
-  }
-
-  const clear = (id: string) => () => setErrors((e) => ({ ...e, [id]: "" }));
-
+function LevelFields({
+  level,
+  errors,
+  clear,
+}: {
+  level: UsageLevel;
+  errors: Record<string, string>;
+  clear: (id: string) => () => void;
+}) {
   return (
-    <Form
-      navigationTitle={`Run ${task}`}
-      actions={
-        <ActionPanel>
-          <Action.SubmitForm title="Run Task" icon={Icon.Play} onSubmit={submit} />
-        </ActionPanel>
-      }
-    >
-      {spec.flags.map((flag) => {
-        const id = `flag:${flag.name}`;
-        const def = asArray(flag.default).join(" ");
+    <>
+      {level.flags.map((flag) => {
+        const id = fieldId("flag", level, flag.name);
+        const def = asArray(flag.default);
         if (flag.count) {
           return (
             <Form.TextField
@@ -240,7 +347,7 @@ function TaskArgsForm({
             />
           );
         }
-        if (!flag.arg && def === "true" && !flag.negate) {
+        if (!flag.arg && def.join(" ") === "true" && !flag.negate) {
           // on by default and the spec gives no way to turn it off
           return <Form.Description key={id} title={flagTitle(flag)} text={`${flag.help ?? flag.name} (always on)`} />;
         }
@@ -251,7 +358,7 @@ function TaskArgsForm({
               id={id}
               title={flagTitle(flag)}
               label={flag.help ?? flag.name}
-              defaultValue={def === "true"}
+              defaultValue={def.join(" ") === "true"}
             />
           );
         }
@@ -259,8 +366,8 @@ function TaskArgsForm({
           <UsageField
             key={id}
             id={id}
-            title={flagTitle(flag)}
-            arg={{ ...flag.arg, required: flag.required, env: flag.env }}
+            title={flag.var ? `${flagTitle(flag)} (Multiple)` : flagTitle(flag)}
+            arg={{ ...flag.arg, required: flag.required, env: flag.env, var: flag.var }}
             defaultValue={def}
             info={withEnvHint(flag.help, flag.env)}
             error={errors[id] || undefined}
@@ -268,21 +375,71 @@ function TaskArgsForm({
           />
         );
       })}
-      {spec.args.map((arg) => {
-        const id = `arg:${arg.name}`;
+      {level.args.map((arg) => {
+        const id = fieldId("arg", level, arg.name);
         return (
           <UsageField
             key={id}
             id={id}
             title={arg.var ? `${arg.name} (Multiple)` : arg.name}
             arg={arg}
-            defaultValue={asArray(arg.default).join(" ")}
+            defaultValue={asArray(arg.default)}
             info={withEnvHint(arg.help, arg.env)}
             error={errors[id] || undefined}
             onChange={clear(id)}
           />
         );
       })}
+    </>
+  );
+}
+
+function TaskArgsForm({
+  task,
+  paths,
+  cwd,
+  project,
+  mode = PLAIN_RUN,
+}: ProjectProps & { task: string; paths: UsagePath[]; mode?: RunMode }) {
+  const { push } = useNavigation();
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [selected, setSelected] = useState(paths[0]?.key ?? "");
+  const path = paths.find((p) => p.key === selected) ?? paths[0];
+
+  async function submit(values: FormValues) {
+    const next = validate(path.levels, values);
+    setErrors(next);
+    if (Object.keys(next).length > 0) return;
+    // the values of the variables behind blank arguments, as the task would see them
+    const needsEnv = path.levels.some((l) => l.args.some((a) => a.env));
+    const env = needsEnv ? { ...process.env, ...(await getEnv(cwd).catch(() => ({}))) } : {};
+    push(runTarget(task, mode, buildTaskArgs(path.levels, values, env), cwd, project));
+  }
+
+  const clear = (id: string) => () => setErrors((e) => ({ ...e, [id]: "" }));
+
+  return (
+    <Form
+      navigationTitle={`Run ${task}`}
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm title="Run Task" icon={Icon.Play} onSubmit={submit} />
+        </ActionPanel>
+      }
+    >
+      {paths.length > 1 ? (
+        <Form.Dropdown id="command" title="Command" value={selected} onChange={setSelected}>
+          {paths.map((p) => (
+            <Form.Dropdown.Item key={p.key} title={p.title} value={p.key} />
+          ))}
+        </Form.Dropdown>
+      ) : null}
+      {path.levels.map((level, i) => (
+        <Fragment key={level.key}>
+          {i > 0 && (level.flags.length > 0 || level.args.length > 0) ? <Form.Separator /> : null}
+          <LevelFields level={level} errors={errors} clear={clear} />
+        </Fragment>
+      ))}
     </Form>
   );
 }
@@ -386,12 +543,9 @@ function RunTaskAction({
       const info = await getTaskInfo(task, cwd);
       toast.hide();
       const cmd = info.usage_spec?.cmd;
-      const spec: UsageSpec = {
-        args: (cmd?.args ?? []).filter((a) => !a.hide),
-        flags: (cmd?.flags ?? []).filter((f) => !f.hide),
-      };
-      if (spec.args.length > 0 || spec.flags.length > 0) {
-        push(<TaskArgsForm task={task} spec={spec} cwd={cwd} project={project} mode={mode} />);
+      const paths = cmd ? usagePaths(cmd, task) : [];
+      if (hasFields(paths)) {
+        push(<TaskArgsForm task={task} paths={paths} cwd={cwd} project={project} mode={mode} />);
       } else {
         push(runTarget(task, mode, [], cwd, project));
       }
