@@ -234,6 +234,9 @@ function validate(levels: UsageLevel[], values: FormValues): Record<string, stri
         const text = typeof value === "string" ? value.trim() : "";
         if (text && (!/^\d+$/.test(text) || parseInt(text, 10) > MAX_COUNT))
           errors[id] = `Enter a whole number from 0 to ${MAX_COUNT}`;
+        // a required count flag has to be passed at least once
+        else if (flag.required && !flag.env && !(parseInt(text, 10) > 0))
+          errors[id] = `Required: enter a number from 1 to ${MAX_COUNT}`;
         continue;
       }
       if (!flag.arg) {

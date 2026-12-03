@@ -1,6 +1,6 @@
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { homedir } from "node:os";
-import { globalConfigFileOverride, MiseEnvEntry, runMise } from "./mise";
+import { globalConfigDir, globalConfigFileOverride, MiseEnvEntry, runMise } from "./mise";
 
 export const MASK = "••••••";
 
@@ -17,13 +17,17 @@ export function hasSourceFile(entry: MiseEnvEntry): entry is MiseEnvEntry & { so
 
 /**
  * Whether a variable's source is a mise config file, which `mise unset --file` can edit, rather than an env file
- * loaded with `env._.file` (.env, JSON, YAML or TOML). `mise config ls` lists both kinds, so tell them apart by name.
+ * loaded with `env._.file` (.env, JSON, YAML or TOML). `mise config ls` lists both kinds, so tell them apart by
+ * name and place: mise reads `config*.toml` only inside a `mise` or `.mise` folder or the global config folder,
+ * so a project's own `config.production.toml` is an env file.
  */
 export function isMiseConfigFile(path: string): boolean {
   const name = basename(path);
+  const folder = basename(dirname(path));
   return (
     /^\.?mise(\.[^/\\]+)?\.toml$/.test(name) ||
-    /^config(\.[^/\\]+)?\.toml$/.test(name) ||
+    (/^config(\.[^/\\]+)?\.toml$/.test(name) &&
+      (folder === "mise" || folder === ".mise" || dirname(path) === globalConfigDir())) ||
     (basename(dirname(path)) === "conf.d" && name.endsWith(".toml")) ||
     path === globalConfigFileOverride()
   );
