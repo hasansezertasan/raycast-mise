@@ -13,12 +13,12 @@ import {
   Toast,
   useNavigation,
 } from "@raycast/api";
-import { basename, dirname, join, sep } from "node:path";
-import { showFailureToast } from "@raycast/utils";
+import { showFailureToast, usePromise } from "@raycast/utils";
 import { useState } from "react";
 import { ProjectDropdown } from "./components/ProjectDropdown";
 import { StateEmptyView } from "./lib/empty-view";
-import { globalConfigDir, globalConfigFileOverride, listConfigFiles, runMise } from "./lib/mise";
+import { globalConfigFile, isGlobalConfig, loadWriteTarget, shadowingSource } from "./lib/config-files";
+import { runMise } from "./lib/mise";
 import { configRoot, tildify } from "./lib/projects";
 import {
   editableValue,
@@ -140,11 +140,12 @@ export default function Command() {
 }
 
 async function resetSetting(row: SettingRow, cwd: string | undefined, onDone: () => void) {
-  // `mise settings unset` edits ~/.config/mise/config.toml (global) or one config file of the project folder
-  // (--local), so a setting defined anywhere else has to be removed by hand
+  // `mise settings unset` edits the global config file or, with --local, the one file mise writes for the project,
+  // so a setting defined anywhere else has to be removed by hand
   const local = !isGlobalConfig(row.source);
+  const target = local && cwd ? await loadWriteTarget(cwd).catch(() => undefined) : undefined;
   const writable = local
-    ? Boolean(cwd && row.source && row.source === (await localWriteTarget(cwd)))
+    ? Boolean(row.source && row.source === target?.path)
     : !row.source || row.source === globalConfigFile();
   if (!writable) {
     await showToast({
@@ -166,7 +167,7 @@ async function resetSetting(row: SettingRow, cwd: string | undefined, onDone: ()
     const lost = await unsetSetting(row.key, local, cwd);
     toast.style = Toast.Style.Success;
     toast.title = `Reset ${row.key}`;
-    reportLostTrust(toast, lost, cwd, onDone);
+    if (local && row.source) reportLostTrust(toast, lost, row.source, cwd, onDone);
     onDone();
   } catch (error) {
     await toast.hide();
@@ -176,20 +177,30 @@ async function resetSetting(row: SettingRow, cwd: string | undefined, onDone: ()
 
 /**
  * In paranoid mode, `mise settings set --local` makes mise stop trusting the file it writes.
- * Say so on the success toast, with an action to trust it again.
+ * Say so on the success toast, with an action to trust that file again. Another file that lost its trust
+ * was changed by something else, so it is only named: trust it after reviewing it.
  */
-function reportLostTrust(toast: Toast, lost: string[] | undefined, cwd: string | undefined, onDone: () => void) {
+function reportLostTrust(
+  toast: Toast,
+  lost: string[] | undefined,
+  written: string | undefined,
+  cwd: string | undefined,
+  onDone: () => void,
+) {
   if (lost === undefined) {
     toast.message = "Could not check whether mise still trusts the project config";
     return;
   }
   if (lost.length === 0) return;
   toast.message = `mise no longer trusts ${lost.map(tildify).join(", ")} (paranoid mode)`;
+  // `mise trust --show` lists config folders, so the written file's entry is the file or its config folder
+  const own = written ? lost.filter((path) => path === written || path === configRoot(written)) : [];
+  if (own.length === 0) return;
   toast.primaryAction = {
     title: "Trust Config Again",
     onAction: async (t) => {
       try {
-        for (const path of lost) await runMise(["trust", path], { cwd });
+        for (const path of own) await runMise(["trust", path], { cwd });
         t.title = "Config trusted";
         t.message = undefined;
         t.primaryAction = undefined;
@@ -202,48 +213,42 @@ function reportLostTrust(toast: Toast, lost: string[] | undefined, cwd: string |
   };
 }
 
-/**
- * The file `mise settings set/unset --local` writes: the lowest-precedence config file of the project folder
- * itself. With both mise.toml and .mise.toml it is mise.toml, although a value in .mise.toml wins.
- */
-async function localWriteTarget(cwd: string): Promise<string | undefined> {
-  // `mise config ls` lists the highest precedence first
-  // a mise.toml-style file directly in the folder counts too, for a project such as /work/.config;
-  // a bare config.toml there (as in /work/.mise) belongs to the parent folder
-  const own = (await listConfigFiles(cwd).catch(() => [])).filter(
-    (f) =>
-      configRoot(f.path) === cwd || (dirname(f.path) === cwd && /^\.?mise(\.[^/\\]+)?\.toml$/.test(basename(f.path))),
-  );
-  return own.at(-1)?.path;
-}
-
-/** The file `mise settings set/unset` writes without --local. */
-function globalConfigFile(): string {
-  return globalConfigFileOverride() ?? join(globalConfigDir(), "config.toml");
-}
-
-function isGlobalConfig(source?: string): boolean {
-  if (!source) return true;
-  if (source === globalConfigFileOverride()) return true;
-  // anchored to the global folder, so a project's own .config/mise/config.toml is not mistaken for it
-  return source.startsWith(globalConfigDir() + sep);
-}
-
 function EditSettingForm({ row, cwd, onDone }: { row: SettingRow; cwd?: string; onDone: () => void }) {
   const { pop } = useNavigation();
   const isBoolean = row.type === "boolean";
   // edit the file the value comes from: a setting from the global config defaults to the global target
-  const defaultTarget = cwd && !(row.source && isGlobalConfig(row.source)) ? "project" : "global";
+  const [target, setTarget] = useState(cwd && !(row.source && isGlobalConfig(row.source)) ? "project" : "global");
+  // the file `--local` writes, which may be a parent folder's mise.toml, and the files that outrank it
+  const { data: local, isLoading } = usePromise(
+    async (dir: string | undefined) => (dir ? loadWriteTarget(dir) : undefined),
+    [cwd],
+  );
+  const writesProject = Boolean(cwd) && target !== "global";
+  const file = writesProject ? local?.path : globalConfigFile();
+  // a value in a file mise ranks higher stays in effect whatever this form writes
+  const shadow = writesProject
+    ? local && shadowingSource(row.source, local.path, local.configs)
+    : row.source && !isGlobalConfig(row.source)
+      ? row.source
+      : undefined;
 
-  async function submit(values: { value?: string; checked?: boolean; target?: string }) {
-    const local = Boolean(cwd) && values.target !== "global";
+  async function submit(values: { value?: string; checked?: boolean }) {
     const value = isBoolean ? String(Boolean(values.checked)) : (values.value ?? "");
+    if (shadow) {
+      const confirmed = await confirmAlert({
+        title: `Save ${row.key} anyway?`,
+        message: `${tildify(shadow)} also sets ${row.key} and takes precedence, so this change will not take effect until you remove it there.`,
+        primaryAction: { title: "Save Anyway" },
+      });
+      if (!confirmed) return false;
+    }
     const toast = await showToast({ style: Toast.Style.Animated, title: `Saving ${row.key}` });
     try {
-      const lost = await setSetting(row.key, value, local, cwd);
+      const lost = await setSetting(row.key, value, writesProject, cwd);
       toast.style = Toast.Style.Success;
       toast.title = `Saved ${row.key}`;
-      reportLostTrust(toast, lost, cwd, onDone);
+      if (file) toast.message = `In ${tildify(file)}`;
+      if (writesProject) reportLostTrust(toast, lost, file, cwd, onDone);
       onDone();
       pop();
     } catch (error) {
@@ -256,9 +261,11 @@ function EditSettingForm({ row, cwd, onDone }: { row: SettingRow; cwd?: string; 
   return (
     <Form
       navigationTitle={`Edit ${row.key}`}
+      isLoading={isLoading}
       actions={
         <ActionPanel>
           <Action.SubmitForm title="Save Setting" icon={Icon.Check} onSubmit={submit} />
+          {shadow ? <Action.Open title="Open Config File That Wins" icon={Icon.Document} target={shadow} /> : null}
         </ActionPanel>
       }
     >
@@ -274,13 +281,22 @@ function EditSettingForm({ row, cwd, onDone }: { row: SettingRow; cwd?: string; 
         />
       )}
       {cwd ? (
-        <Form.Dropdown id="target" title="Target" defaultValue={defaultTarget}>
-          <Form.Dropdown.Item value="project" title={`Project Config (${tildify(cwd)})`} />
-          <Form.Dropdown.Item value="global" title="Global Config" />
+        <Form.Dropdown id="target" title="Target" value={target} onChange={setTarget}>
+          <Form.Dropdown.Item
+            value="project"
+            title={`Project Config (${local ? tildify(local.path) : tildify(cwd)})`}
+          />
+          <Form.Dropdown.Item value="global" title={`Global Config (${tildify(globalConfigFile())})`} />
         </Form.Dropdown>
       ) : (
-        <Form.Description title="Target" text="Global config" />
+        <Form.Description title="Target" text={`Global config (${tildify(globalConfigFile())})`} />
       )}
+      {shadow ? (
+        <Form.Description
+          title="Warning"
+          text={`${tildify(shadow)} also sets ${row.key} and takes precedence over ${file ? tildify(file) : "this file"}.`}
+        />
+      ) : null}
     </Form>
   );
 }

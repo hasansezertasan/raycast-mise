@@ -18,6 +18,8 @@ import { useProject, useProjectPromise } from "./lib/use-project";
 interface Status {
   missing: string[];
   outdated: { name: string; current: string | null; latest: string }[];
+  /** `mise outdated` failed (it needs the network), so `outdated` is empty without meaning "up to date" */
+  outdatedFailed: boolean;
   daemons: MiseDaemon[];
   update?: MiseUpdate;
 }
@@ -33,12 +35,12 @@ async function loadStatus(cwd: string | undefined): Promise<Status> {
       .then((o) =>
         Object.entries(o).map(([key, { name, current, latest }]) => ({ name: name || key, current, latest })),
       )
-      .catch(() => []),
+      .catch(() => undefined),
     // daemons are experimental and per project: show them only when they work
     cwd ? listDaemons(cwd).catch(() => [] as MiseDaemon[]) : Promise.resolve([] as MiseDaemon[]),
     checkMiseUpdate().catch(() => undefined),
   ]);
-  return { missing, outdated, daemons, update };
+  return { missing, outdated: outdated ?? [], outdatedFailed: outdated === undefined, daemons, update };
 }
 
 async function openCommand(name: string) {
@@ -129,6 +131,16 @@ export default function Command() {
               onAction={() => openCommand("tools")}
             />
           ))}
+        </MenuBarExtra.Section>
+      ) : null}
+
+      {data?.outdatedFailed ? (
+        <MenuBarExtra.Section>
+          <MenuBarExtra.Item
+            title="Could Not Check for Outdated Tools"
+            icon={{ source: Icon.Warning, tintColor: Color.Orange }}
+            onAction={revalidate}
+          />
         </MenuBarExtra.Section>
       ) : null}
 

@@ -33,11 +33,11 @@ function candidatePaths(): string[] {
 }
 
 export class MiseNotFoundError extends Error {
-  constructor() {
-    super(
-      "Could not find the `mise` executable. Set the path in extension preferences, " +
-        "or install mise (https://mise.jdx.dev/).",
-    );
+  constructor(
+    message = "Could not find the `mise` executable. Set the path in extension preferences, " +
+      "or install mise (https://mise.jdx.dev/).",
+  ) {
+    super(message);
     this.name = "MiseNotFoundError";
   }
 }
@@ -58,7 +58,19 @@ let cachedPath: string | undefined;
 
 export async function resolveMisePath(): Promise<string> {
   const preference = getPreferenceValues<Preferences>().misePath?.trim();
-  if (preference) return preference;
+  if (preference) {
+    // the preference is not read by a shell, so expand `~` here
+    const path = expandHome(preference);
+    try {
+      await access(path, isWindows ? constants.F_OK : constants.X_OK);
+    } catch {
+      throw new MiseNotFoundError(
+        `The mise path in the extension preferences (${preference}) is not an executable file. ` +
+          "Fix it, or clear it to let the extension look for mise.",
+      );
+    }
+    return path;
+  }
   if (cachedPath) return cachedPath;
 
   for (const candidate of candidatePaths()) {
@@ -74,10 +86,11 @@ export async function resolveMisePath(): Promise<string> {
 }
 
 /**
- * Raycast starts extensions with a minimal PATH. Tasks and backends often need the
- * usual user locations (Homebrew, ~/.local/bin), so add them after the inherited PATH.
+ * The environment mise runs with. Raycast starts extensions with a minimal PATH, and tasks and backends often
+ * need the usual user locations, so the mise folder is added after the inherited PATH, plus Homebrew and
+ * ~/.local/bin on macOS. It also sets MISE_ENV from the `miseEnv` preference.
  */
-function miseEnv(bin: string, extra?: Record<string, string>): NodeJS.ProcessEnv {
+function childEnv(bin: string, extra?: Record<string, string>): NodeJS.ProcessEnv {
   const home = homedir();
   const extraPaths = isWindows
     ? [dirname(bin)]
@@ -155,7 +168,7 @@ export async function runMise(args: string[], options: RunOptions = {}): Promise
     const ctx = context(options);
     const { stdout } = await execFileAsync(bin, args, {
       cwd: ctx.cwd,
-      env: miseEnv(bin, ctx.env as Record<string, string>),
+      env: childEnv(bin, ctx.env as Record<string, string>),
       maxBuffer: MAX_BUFFER,
       windowsHide: true,
     });
@@ -187,7 +200,7 @@ export async function spawnMise(args: string[], options: RunOptions, handlers: S
   const ctx = context(options);
   const child = spawn(bin, args, {
     cwd: ctx.cwd,
-    env: miseEnv(bin, ctx.env as Record<string, string>),
+    env: childEnv(bin, ctx.env as Record<string, string>),
     // no stdin: a prompt fails instead of waiting forever for an answer nobody can type
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
@@ -568,14 +581,17 @@ export async function checkMiseUpdate(): Promise<MiseUpdate | undefined> {
 export const MISE_UPDATE_DOCS_URL = "https://mise.jdx.dev/cli/self-update.html";
 export const MISE_CHANGELOG_URL = "https://github.com/jdx/mise/releases";
 
+/** Turns on mise's experimental features for one call; never set globally. */
+export const EXPERIMENTAL_ENV = { MISE_EXPERIMENTAL: "1" };
+
 /** `mise daemons` is experimental; enable it for these calls only. */
-export const DAEMON_ENV = { MISE_EXPERIMENTAL: "1", PITCHFORK_SUPERVISOR_AUTO_START: "false" };
+export const DAEMON_ENV = { ...EXPERIMENTAL_ENV, PITCHFORK_SUPERVISOR_AUTO_START: "false" };
 
 export const listDaemons = (cwd: string) => runMiseJson<MiseDaemon[]>(["daemons", "ls"], { cwd, env: DAEMON_ENV });
 
 export async function daemonAction(action: "start" | "stop" | "restart", cwd: string, id?: string): Promise<void> {
   // starting needs the supervisor, so let pitchfork start it
-  const env = action === "stop" ? DAEMON_ENV : { MISE_EXPERIMENTAL: "1" };
+  const env = action === "stop" ? DAEMON_ENV : EXPERIMENTAL_ENV;
   // without a name mise picks only the default group; --all means every daemon of the project
   await runMise(["daemons", action, ...(id ? [id] : ["--all"])], { cwd, env });
 }

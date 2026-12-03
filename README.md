@@ -38,8 +38,15 @@ Install mise first. The extension looks for the `mise` executable in the usual p
 
 If mise is somewhere else, set **Mise Executable Path** in the extension preferences. To find it, run `which mise` (macOS) or `where mise` (Windows) in a terminal.
 
-Daemons are an experimental mise feature. **Manage Daemons** offers to turn on `experimental` in your global config when it is off.
+Daemons are an experimental mise feature. The extension turns experimental features on only for its own daemon and task-cache calls, so your mise config stays as it is.
+
+## Preferences
+
+- **Mise Executable Path**: where mise is, when the extension cannot find it. `~` is expanded.
+- **Mise Environment**: a `MISE_ENV` profile such as `staging`, so mise also loads `mise.staging.toml`. Separate several with commas.
+- **Show values by default**: show environment variable values without revealing each one.
+- **Paranoid Mode**: in mise [paranoid mode](https://mise.jdx.dev/paranoid.html), editing a project setting or adding a task command here makes mise stop trusting the config file. When this is on, the extension trusts that file again, but only if it was trusted before the change and no other config file lost its trust at the same time. Otherwise the toast names the files and offers to trust the one it wrote.
 
 ## Privacy
 
-Environment variable values can contain secrets, so they are hidden by default. To show them without revealing each one, turn on **Show values by default** in the extension preferences. The extension stores only the list of projects you added and your current project choice, on your machine.
+Environment variable values can contain secrets, so they are hidden by default. To show them without revealing each one, turn on **Show values by default** in the extension preferences. The extension stores only the list of projects you added, your current project choice and the view options of **Run Task** (hidden tasks, grouping, details), on your machine.

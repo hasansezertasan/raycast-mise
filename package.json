@@ -81,7 +81,7 @@
       "name": "menu-bar",
       "title": "Mise Menu Bar",
       "subtitle": "Mise",
-      "description": "Show missing tools and daemon status of the current project in the menu bar",
+      "description": "Show missing and outdated tools, daemon status and mise updates of the current project in the menu bar",
       "mode": "menu-bar",
       "interval": "10m"
     }
@@ -118,7 +118,7 @@
       "default": false,
       "title": "Paranoid Mode",
       "label": "Trust config files again after editing them here",
-      "description": "In mise paranoid mode, changing a project setting from this extension makes mise stop trusting the config file. When on, a file that was trusted before the change is trusted again."
+      "description": "In mise paranoid mode, changing a project setting or adding a task command from this extension makes mise stop trusting the config file. When on, that file is trusted again if it was trusted before the change and no other config file lost its trust at the same time."
     }
   ],
   "dependencies": {

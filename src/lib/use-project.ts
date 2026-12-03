@@ -9,7 +9,7 @@ import { GLOBAL_PROJECT, loadProjects, projectCwd } from "./projects";
  */
 export function useProject() {
   const [stored, setProject] = useCachedState<string>("mise.project", GLOBAL_PROJECT);
-  const { data: projects, isLoading, revalidate } = useCachedPromise(loadProjects, [], { keepPreviousData: true });
+  const { data, isLoading, revalidate } = useCachedPromise(loadProjects, [], { keepPreviousData: true });
   const exists = stored === GLOBAL_PROJECT || existsSync(stored);
   const project = exists ? stored : GLOBAL_PROJECT;
 
@@ -21,7 +21,9 @@ export function useProject() {
     project,
     setProject,
     cwd: projectCwd(project),
-    projects: projects ?? [],
+    projects: data?.projects ?? [],
+    /** set when the folders mise tracks could not be listed */
+    projectsError: data?.trackedError,
     isLoadingProjects: isLoading,
     reloadProjects: revalidate,
   };

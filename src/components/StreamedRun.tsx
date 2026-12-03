@@ -60,6 +60,8 @@ export function StreamedRun({ title, args, cwd, env, project, onSuccess }: Strea
     }, 150);
 
     const toastPromise = showToast({ style: Toast.Style.Animated, title: `Running ${title}…` });
+    // set once the toast shows the outcome; until then closing the view has to finish it
+    let settled = false;
 
     spawnMise(
       args,
@@ -71,6 +73,7 @@ export function StreamedRun({ title, args, cwd, env, project, onSuccess }: Strea
         },
         onError: async (error) => {
           if (cancelled) return;
+          settled = true;
           buffer.current += `\n${error.message}\n`;
           setOutput(buffer.current);
           setStatus("failed");
@@ -82,6 +85,7 @@ export function StreamedRun({ title, args, cwd, env, project, onSuccess }: Strea
         onExit: async (code) => {
           clearInterval(flush);
           if (cancelled) return;
+          settled = true;
           setOutput(buffer.current);
           setExitCode(code);
           const toast = await toastPromise;
@@ -110,6 +114,7 @@ export function StreamedRun({ title, args, cwd, env, project, onSuccess }: Strea
       .catch(async (error: Error) => {
         clearInterval(flush);
         if (cancelled) return;
+        settled = true;
         buffer.current = error.message;
         setOutput(error.message);
         setStatus("failed");
@@ -121,9 +126,9 @@ export function StreamedRun({ title, args, cwd, env, project, onSuccess }: Strea
 
     return () => {
       cancelled = true;
-      // closing the view stops the command; finish its toast so it does not spin forever
-      const running = child.current && child.current.exitCode === null && child.current.signalCode === null;
-      if (running) {
+      // closing the view stops the command; finish its toast so it does not spin forever,
+      // also when the view closes before the process has started
+      if (!settled) {
         toastPromise.then((toast) => {
           toast.style = Toast.Style.Success;
           toast.title = `Stopped ${title}`;

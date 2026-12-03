@@ -24,7 +24,7 @@ Use `npm` (not `bun`) — the lockfile is `package-lock.json` and Raycast's CLI 
 - **Projects**: mise output depends on the working directory, so every command works on a chosen project. `src/lib/projects.ts` builds the list (Global, folders added in Manage Projects, folders from `mise config ls --tracked-configs`); `src/lib/use-project.ts` shares the choice across commands via `useCachedState`. Lists show `src/components/ProjectDropdown.tsx` in the search bar.
 - **Long-running commands** (install, use, run, watch, bootstrap, logs) are pushed as `src/components/StreamedRun.tsx`, which streams output and stops the process when the view closes. stdin is closed, so a mise prompt fails instead of hanging.
 - `src/lib/empty-view.tsx` renders the shared mise-not-found / command-failed / empty states for list commands.
-- Commands: `tools`, `use-tool`, `tasks`, `create-task`, `env-vars`, `settings`, `projects`, `daemons`, `doctor`, `menu-bar`. Area helpers live in `src/lib/{tools,tasks,env,settings}.ts`.
+- Commands: `tools`, `use-tool`, `tasks`, `create-task`, `env-vars`, `settings`, `projects`, `daemons`, `doctor`, `menu-bar`. Area helpers live in `src/lib/{tools,tasks,env,settings}.ts`. `src/lib/config-files.ts` predicts which config file a project write (`mise set`, `mise settings set --local`, `mise tasks add`) goes to, so forms can name it.
 - Feature scope follows the VS Code extension `hverlin/mise-vscode`, minus editor-only features (language support, SDK paths for other extensions, launch.json, MCP providers).
 
 ## Conventions

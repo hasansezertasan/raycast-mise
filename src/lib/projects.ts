@@ -71,12 +71,25 @@ export async function removeAddedProject(path: string): Promise<void> {
   await LocalStorage.setItem(ADDED_KEY, JSON.stringify(added.filter((p) => p !== path)));
 }
 
+export interface ProjectList {
+  projects: Project[];
+  /** why the folders mise tracks could not be listed; the list then holds only Global and added folders */
+  trackedError?: string;
+}
+
 /** Global first, then folders you added, then folders mise has tracked configs in. */
-export async function loadProjects(): Promise<Project[]> {
+export async function loadProjects(): Promise<ProjectList> {
   const home = homedir();
   const globalDir = globalConfigDir();
   const globalFile = globalConfigFileOverride();
-  const [added, tracked] = await Promise.all([getAddedProjects(), listTrackedConfigs().catch(() => [] as string[])]);
+  let trackedError: string | undefined;
+  const [added, tracked] = await Promise.all([
+    getAddedProjects(),
+    listTrackedConfigs().catch((e: unknown) => {
+      trackedError = e instanceof Error ? e.message : String(e);
+      return [] as string[];
+    }),
+  ]);
 
   const seen = new Set<string>();
   const projects: Project[] = [{ id: GLOBAL_PROJECT, name: "Global", kind: "global" }];
@@ -98,5 +111,5 @@ export async function loadProjects(): Promise<Project[]> {
     seen.add(root);
     projects.push({ id: root, name: tildify(root), kind: "tracked" });
   }
-  return projects;
+  return { projects, trackedError };
 }

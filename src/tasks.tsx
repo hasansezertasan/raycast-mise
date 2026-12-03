@@ -21,7 +21,7 @@ import { StreamedRun } from "./components/StreamedRun";
 import { CreateTaskForm } from "./create-task";
 import { StateEmptyView } from "./lib/empty-view";
 import {
-  getEnv,
+  EXPERIMENTAL_ENV,
   getTaskDeps,
   getTaskInfo,
   listTasks,
@@ -33,9 +33,6 @@ import {
 } from "./lib/mise";
 import { projectLabel, tildify } from "./lib/projects";
 import { useProject } from "./lib/use-project";
-
-/** The task artifact cache is experimental in mise; enable it for these calls only. */
-const EXPERIMENTAL_ENV = { MISE_EXPERIMENTAL: "1" };
 
 interface ProjectProps {
   project: string;
@@ -149,13 +146,16 @@ function flagTitle(flag: UsageFlag): string {
   return [...flag.short.map((s) => `-${s}`), ...flag.long.map((l) => `--${l}`)].join(", ");
 }
 
-function levelArgs(level: UsageLevel, values: FormValues, env: Record<string, string | undefined>, isLast: boolean) {
+/** The most times a count flag is passed, so a typo such as 1000000 cannot build a huge command line. */
+const MAX_COUNT = 100;
+
+function levelArgs(level: UsageLevel, values: FormValues, isLast: boolean) {
   const flags: string[] = [];
   for (const flag of level.flags) {
     const value = values[fieldId("flag", level, flag.name)];
     if (flag.count) {
       // long form, repeated: mise reads a leading short cluster such as -vvv as a positional value
-      const times = parseInt(String(value ?? ""), 10) || 0;
+      const times = Math.min(parseInt(String(value ?? ""), 10) || 0, MAX_COUNT);
       for (let i = 0; i < times; i++) flags.push(flagToken(flag));
       continue;
     }
@@ -171,32 +171,25 @@ function levelArgs(level: UsageLevel, values: FormValues, env: Record<string, st
   }
 
   // undefined marks a blank single value, which keeps the place of the arguments after it
-  const positional: { value?: string; env?: string }[] = [];
+  const positional: (string | undefined)[] = [];
   for (const arg of level.args) {
     const items = fieldItems(values[fieldId("arg", level, arg.name)], arg.var);
-    if (items.length > 0) positional.push(...items.map((value) => ({ value })));
-    else if (!arg.var) positional.push({ env: arg.env });
+    if (items.length > 0) positional.push(...items);
+    else if (!arg.var) positional.push(undefined);
   }
-  while (positional.length > 0 && positional[positional.length - 1].value === undefined) positional.pop();
-  // a blank before a given value has to be passed; an empty string would override the variable backing it
-  const resolved = positional.map((p) => p.value ?? (p.env ? (env[p.env] ?? "") : ""));
+  while (positional.length > 0 && positional[positional.length - 1] === undefined) positional.pop();
+  // a blank before a given value has to be passed to keep the places; `validate` rejects one backed by a variable
+  const resolved = positional.map((p) => p ?? "");
 
   const needsSeparator = isLast && resolved.some((p) => p.startsWith("-"));
   return [...flags, ...(needsSeparator ? ["--"] : []), ...resolved];
 }
 
-/**
- * The arguments after the task name: each command's flags and arguments, and the word of each subcommand.
- * `env` resolves a blank environment-backed argument that cannot simply be left out.
- */
-export function buildTaskArgs(
-  levels: UsageLevel[],
-  values: FormValues,
-  env: Record<string, string | undefined> = {},
-): string[] {
+/** The arguments after the task name: each command's flags and arguments, and the word of each subcommand. */
+export function buildTaskArgs(levels: UsageLevel[], values: FormValues): string[] {
   return levels.flatMap((level, i) => [
     ...(level.word ? [level.word] : []),
-    ...levelArgs(level, values, env, i === levels.length - 1),
+    ...levelArgs(level, values, i === levels.length - 1),
   ]);
 }
 
@@ -210,8 +203,17 @@ function countError(count: number, min?: number, max?: number): string | undefin
 function validate(levels: UsageLevel[], values: FormValues): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const level of levels) {
+    // a blank argument before a filled one is passed as "", which would hide the variable backing it;
+    // passing the variable's value instead would put it (maybe a secret) on the command line, so ask for it
+    const filled = level.args.map((arg) => fieldItems(values[fieldId("arg", level, arg.name)], arg.var).length > 0);
+    const lastFilled = filled.lastIndexOf(true);
+    level.args.forEach((arg, i) => {
+      if (arg.env && !arg.var && !filled[i] && i < lastFilled)
+        errors[fieldId("arg", level, arg.name)] = `Fill this in, or clear the arguments after it to use $${arg.env}`;
+    });
     // a value backed by an environment variable may be left empty: mise reads the variable, or says it is missing
     for (const arg of level.args) {
+      if (errors[fieldId("arg", level, arg.name)]) continue;
       const id = fieldId("arg", level, arg.name);
       const items = fieldItems(values[id], arg.var);
       if (arg.required && !arg.env && items.length === 0) errors[id] = "Required";
@@ -224,8 +226,9 @@ function validate(levels: UsageLevel[], values: FormValues): Record<string, stri
       const id = fieldId("flag", level, flag.name);
       const value = values[id];
       if (flag.count) {
-        if (typeof value === "string" && value.trim() && !/^\d+$/.test(value.trim()))
-          errors[id] = "Enter a whole number";
+        const text = typeof value === "string" ? value.trim() : "";
+        if (text && (!/^\d+$/.test(text) || parseInt(text, 10) > MAX_COUNT))
+          errors[id] = `Enter a whole number from 0 to ${MAX_COUNT}`;
         continue;
       }
       if (!flag.arg) continue;
@@ -240,11 +243,20 @@ function validate(levels: UsageLevel[], values: FormValues): Record<string, stri
   return errors;
 }
 
-function withEnvHint(help: string | undefined, env: string | undefined): string | undefined {
+function withEnvHint(help: string | undefined, env: string | undefined, fallback: string[] = []): string | undefined {
   if (!env) return help;
-  const hint = `Leave empty to use $${env}.`;
+  const hint =
+    fallback.length > 0
+      ? `Leave empty to use $${env}, or ${fallback.join(" ")} when it is not set.`
+      : `Leave empty to use $${env}.`;
   return help ? `${help}\n${hint}` : hint;
 }
+
+/**
+ * A field's prefilled value. A field backed by a variable starts empty: a prefilled default would be passed
+ * explicitly and win over the variable, while mise itself falls back to the default when the variable is unset.
+ */
+const prefill = (env: string | undefined, def: string[]) => (env ? [] : def);
 
 function UsageField({ id, title, arg, defaultValue, info, error, onChange }: UsageFieldProps) {
   const choices = arg.choices?.choices;
@@ -269,12 +281,12 @@ function UsageField({ id, title, arg, defaultValue, info, error, onChange }: Usa
       <Form.Dropdown
         id={id}
         title={title}
-        defaultValue={defaultValue[0] || (arg.required ? choices[0] : "")}
+        defaultValue={defaultValue[0] || (arg.required && !arg.env ? choices[0] : "")}
         info={info}
         error={error}
         onChange={onChange}
       >
-        {arg.required ? null : <Form.Dropdown.Item title="None" value="" />}
+        {arg.required && !arg.env ? null : <Form.Dropdown.Item title={arg.env ? `$${arg.env}` : "None"} value="" />}
         {choices.map((c) => (
           <Form.Dropdown.Item key={c} title={c} value={c} />
         ))}
@@ -368,8 +380,8 @@ function LevelFields({
             id={id}
             title={flag.var ? `${flagTitle(flag)} (Multiple)` : flagTitle(flag)}
             arg={{ ...flag.arg, required: flag.required, env: flag.env, var: flag.var }}
-            defaultValue={def}
-            info={withEnvHint(flag.help, flag.env)}
+            defaultValue={prefill(flag.env, def)}
+            info={withEnvHint(flag.help, flag.env, def)}
             error={errors[id] || undefined}
             onChange={clear(id)}
           />
@@ -383,8 +395,8 @@ function LevelFields({
             id={id}
             title={arg.var ? `${arg.name} (Multiple)` : arg.name}
             arg={arg}
-            defaultValue={asArray(arg.default)}
-            info={withEnvHint(arg.help, arg.env)}
+            defaultValue={prefill(arg.env, asArray(arg.default))}
+            info={withEnvHint(arg.help, arg.env, asArray(arg.default))}
             error={errors[id] || undefined}
             onChange={clear(id)}
           />
@@ -410,10 +422,7 @@ function TaskArgsForm({
     const next = validate(path.levels, values);
     setErrors(next);
     if (Object.keys(next).length > 0) return;
-    // the values of the variables behind blank arguments, as the task would see them
-    const needsEnv = path.levels.some((l) => l.args.some((a) => a.env));
-    const env = needsEnv ? { ...process.env, ...(await getEnv(cwd).catch(() => ({}))) } : {};
-    push(runTarget(task, mode, buildTaskArgs(path.levels, values, env), cwd, project));
+    push(runTarget(task, mode, buildTaskArgs(path.levels, values), cwd, project));
   }
 
   const clear = (id: string) => () => setErrors((e) => ({ ...e, [id]: "" }));
@@ -682,8 +691,23 @@ export default function Command() {
         <StateEmptyView
           error={error}
           emptyTitle="No Tasks"
-          emptyDescription={`${projectLabel(project)} defines no tasks. Use Create Task to add one.`}
+          emptyDescription={
+            showHidden
+              ? `${projectLabel(project)} defines no tasks. Use Create Task to add one.`
+              : `${projectLabel(project)} has no visible tasks. Show hidden tasks, or use Create Task to add one.`
+          }
           onReload={revalidate}
+          extraActions={
+            // an empty list has no rows, so their actions have to be offered here
+            <>
+              {createAction}
+              <Action
+                title={showHidden ? "Hide Hidden Tasks" : "Show Hidden Tasks"}
+                icon={showHidden ? Icon.EyeDisabled : Icon.Eye}
+                onAction={() => setShowHidden(!showHidden)}
+              />
+            </>
+          }
         />
       ) : null}
       {orderedSections.map(([source, items]) => (

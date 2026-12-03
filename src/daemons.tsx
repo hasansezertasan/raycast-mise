@@ -3,7 +3,7 @@ import { showFailureToast } from "@raycast/utils";
 import { StreamedRun } from "./components/StreamedRun";
 import { ProjectDropdown } from "./components/ProjectDropdown";
 import { StateEmptyView } from "./lib/empty-view";
-import { DAEMON_ENV, daemonAction, listDaemons, MiseDaemon, runMise } from "./lib/mise";
+import { DAEMON_ENV, daemonAction, listDaemons, MiseDaemon } from "./lib/mise";
 import { tildify } from "./lib/projects";
 import { useProject, useProjectPromise } from "./lib/use-project";
 
@@ -28,10 +28,6 @@ function isRunning(status: string) {
   return /running|up|ready|start/i.test(status);
 }
 
-function isExperimentalError(error?: Error) {
-  return Boolean(error && /experimental/i.test(error.message));
-}
-
 export default function Command() {
   const { project, setProject, cwd, projects } = useProject();
   const { isLoading, data, error, revalidate } = useProjectPromise(
@@ -52,22 +48,6 @@ export default function Command() {
       await showFailureToast(e, { title: `Could not ${action} ${label}` });
     }
     revalidate();
-  }
-
-  async function enableExperimental() {
-    const confirmed = await confirmAlert({
-      title: "Enable experimental features?",
-      message: "This runs `mise settings set experimental true` in your global config. Daemons need it.",
-      primaryAction: { title: "Enable" },
-    });
-    if (!confirmed) return;
-    try {
-      await runMise(["settings", "set", "experimental", "true"]);
-      await showToast({ style: Toast.Style.Success, title: "Experimental features enabled" });
-      revalidate();
-    } catch (e) {
-      await showFailureToast(e, { title: "Could not change the setting" });
-    }
   }
 
   const reload = (
@@ -107,21 +87,6 @@ export default function Command() {
           icon={Icon.Folder}
           title="Choose a Project"
           description="Daemons belong to a project. Pick one in the dropdown."
-        />
-      );
-    }
-    if (isExperimentalError(error)) {
-      return (
-        <List.EmptyView
-          icon={Icon.Bolt}
-          title="Daemons Are Experimental"
-          description="mise only runs daemons when experimental features are on."
-          actions={
-            <ActionPanel>
-              <Action title="Enable Experimental Features" icon={Icon.Bolt} onAction={enableExperimental} />
-              <Action.OpenInBrowser title="Open Daemons Docs" url="https://mise.jdx.dev/daemons.html" />
-            </ActionPanel>
-          }
         />
       );
     }

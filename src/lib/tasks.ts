@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { globalConfigDir, runMiseJson } from "./mise";
+import { globalConfigDir, keepingTrust, runMiseJson } from "./mise";
 
 export type TaskKind = "toml" | "file";
 
@@ -18,6 +18,11 @@ export interface NewTask {
 export interface CreatedTask {
   /** the config file or script that now holds the task */
   path: string;
+  /**
+   * Project config folders that lost their trust while the task was written (paranoid mode), or undefined when
+   * that could not be checked. Empty for file tasks and global tasks.
+   */
+  lostTrust?: string[];
 }
 
 /** Returns an error message, or undefined when the name is usable. */
@@ -70,8 +75,14 @@ async function createTomlTask(task: NewTask): Promise<CreatedTask> {
   const plan = await runMiseJson<{ action: string; path: string }>([...args, "--dry-run"], { cwd: task.cwd });
   if (plan.action !== "added") throw new Error(`A task named ${task.name} already exists in ${plan.path}`);
   const result = await runMiseJson<{ path: string }>(args, { cwd: task.cwd });
-  if (task.run.trim()) await addRunToTable(result.path, task.name, task.run.replace(/\s+$/, "") + "\n");
-  return { path: result.path };
+  if (!task.run.trim()) return { path: result.path, lostTrust: [] };
+  const write = () => addRunToTable(result.path, task.name, task.run.replace(/\s+$/, "") + "\n");
+  // `mise tasks add` trusts the file it writes, but in paranoid mode adding `run` afterwards changes it again
+  if (task.cwd === undefined) {
+    await write();
+    return { path: result.path, lostTrust: [] };
+  }
+  return { path: result.path, lostTrust: await keepingTrust(task.cwd, write) };
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -102,7 +113,7 @@ async function createFileTask(task: NewTask): Promise<CreatedTask> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${header.join("\n")}\n\n${body}\n`, { encoding: "utf8", flag: "wx" });
   await chmod(path, 0o755);
-  return { path };
+  return { path, lostTrust: [] };
 }
 
 export function createTask(task: NewTask): Promise<CreatedTask> {

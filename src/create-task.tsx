@@ -12,8 +12,8 @@ import {
 } from "@raycast/api";
 import { showFailureToast } from "@raycast/utils";
 import { useState } from "react";
-import { listTasks } from "./lib/mise";
-import { GLOBAL_PROJECT, projectCwd, projectLabel } from "./lib/projects";
+import { listTasks, runMise } from "./lib/mise";
+import { configRoot, GLOBAL_PROJECT, projectCwd, projectLabel, tildify } from "./lib/projects";
 import { createTask, validateTaskName, type TaskKind } from "./lib/tasks";
 import { useProject, useProjectPromise } from "./lib/use-project";
 
@@ -68,7 +68,7 @@ export function CreateTaskForm({ project: initialProject, onCreated }: CreateTas
     }
     setIsSaving(true);
     try {
-      const { path } = await createTask({
+      const { path, lostTrust } = await createTask({
         kind: values.kind,
         name,
         description: values.description.trim() || undefined,
@@ -81,14 +81,39 @@ export function CreateTaskForm({ project: initialProject, onCreated }: CreateTas
       // a file task is an executable script: `open` could run it, so reveal it instead
       const reveal = () => (values.kind === "file" ? showInFinder(path) : open(path));
       if (openAfter) await reveal();
+      const cwd = projectCwd(values.project);
+      // the trust entry of the file the task went into (a config folder in `mise trust --show`)
+      const own = (lostTrust ?? []).filter((p) => p === path || p === configRoot(path));
       await showToast({
         style: Toast.Style.Success,
         title: "Created Task",
-        message: name,
+        message:
+          lostTrust === undefined
+            ? `${name} in ${tildify(path)}. Could not check whether mise still trusts it.`
+            : lostTrust.length > 0
+              ? `${name} in ${tildify(path)}. mise no longer trusts ${lostTrust.map(tildify).join(", ")} (paranoid mode).`
+              : `${name} in ${tildify(path)}`,
         primaryAction: {
           title: values.kind === "file" ? "Show in Finder" : "Open Task Definition",
           onAction: () => reveal(),
         },
+        secondaryAction:
+          own.length > 0
+            ? {
+                title: "Trust Config Again",
+                onAction: async (t) => {
+                  try {
+                    for (const p of own) await runMise(["trust", p], { cwd });
+                    t.title = "Config trusted";
+                    t.message = undefined;
+                    t.secondaryAction = undefined;
+                  } catch (error) {
+                    await t.hide();
+                    await showFailureToast(error, { title: "Could not trust the config" });
+                  }
+                },
+              }
+            : undefined,
       });
       if (onCreated) {
         onCreated();
@@ -138,7 +163,7 @@ export function CreateTaskForm({ project: initialProject, onCreated }: CreateTas
           setKind(v as TaskKind);
           setNameError(undefined);
         }}
-        info="A TOML task lives in the project's mise.toml. A file task is an executable script in mise-tasks/."
+        info="A TOML task goes into the config file mise writes for the project, which is a parent folder's mise.toml when the folder has none. A file task is an executable script in mise-tasks/."
       >
         <Form.Dropdown.Item title="TOML Task" value="toml" icon={Icon.Document} />
         <Form.Dropdown.Item title="File Task" value="file" icon={Icon.Terminal} />

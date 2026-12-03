@@ -57,12 +57,13 @@ export function isMiseInstallPath(path: string): boolean {
 export interface SetEnvOptions {
   name: string;
   value: string;
-  global: boolean;
+  /** the config file to write; omit for the global config */
+  file?: string;
   cwd?: string;
 }
 
-export async function setEnvVar({ name, value, global, cwd }: SetEnvOptions): Promise<void> {
-  await runMise(["set", ...(global ? ["--global"] : []), `${name}=${value}`], { cwd });
+export async function setEnvVar({ name, value, file, cwd }: SetEnvOptions): Promise<void> {
+  await runMise(["set", ...(file ? ["--file", file] : ["--global"]), `${name}=${value}`], { cwd });
 }
 
 /** Remove a variable from the config file that defines it. */

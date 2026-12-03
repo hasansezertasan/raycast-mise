@@ -13,7 +13,7 @@ import {
   Toast,
   useNavigation,
 } from "@raycast/api";
-import { showFailureToast } from "@raycast/utils";
+import { showFailureToast, usePromise } from "@raycast/utils";
 import { useState } from "react";
 import { ProjectDropdown } from "./components/ProjectDropdown";
 import {
@@ -28,6 +28,7 @@ import {
   toExport,
   unsetEnvVar,
 } from "./lib/env";
+import { globalConfigFile, loadWriteTarget } from "./lib/config-files";
 import { StateEmptyView } from "./lib/empty-view";
 import { getEnvExtended, MiseEnvEntry } from "./lib/mise";
 import { projectLabel, tildify } from "./lib/projects";
@@ -108,7 +109,10 @@ export default function Command() {
               />
               <Action.CopyToClipboard title="Copy Value" content={entry.value} concealed />
               <Action.CopyToClipboard title="Copy Name" content={name} />
-              <Action.CopyToClipboard title="Copy as Export" content={toExport(name, entry.value)} concealed />
+              {/* mise accepts any name, and an odd one such as `X$(cmd)` would run when the line is pasted */}
+              {NAME_PATTERN.test(name) ? (
+                <Action.CopyToClipboard title="Copy as Export" content={toExport(name, entry.value)} concealed />
+              ) : null}
             </ActionPanel.Section>
             {hasSourceFile(entry) ? (
               <ActionPanel.Section>
@@ -210,6 +214,12 @@ async function unsetVariable(name: string, source: string, cwd: string | undefin
 function SetEnvForm({ cwd, onDone }: { cwd?: string; onDone: () => void }) {
   const { pop } = useNavigation();
   const [nameError, setNameError] = useState<string | undefined>();
+  // mise writes the nearest project config, which may be a parent folder's mise.toml; name it and write it explicitly
+  const {
+    data: target,
+    isLoading,
+    error: targetError,
+  } = usePromise(async (dir: string | undefined) => (dir ? (await loadWriteTarget(dir)).path : undefined), [cwd]);
 
   async function submit(values: { name: string; value: string; target?: string }) {
     const name = values.name.trim();
@@ -218,11 +228,21 @@ function SetEnvForm({ cwd, onDone }: { cwd?: string; onDone: () => void }) {
       return false;
     }
     const global = !cwd || values.target === "global";
+    if (!global && !target) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: isLoading ? "Still finding the project config" : "Could not find the project config",
+        message: targetError?.message,
+      });
+      return false;
+    }
+    const file = global ? undefined : target;
     const toast = await showToast({ style: Toast.Style.Animated, title: `Setting ${name}` });
     try {
-      await setEnvVar({ name, value: values.value, global, cwd });
+      await setEnvVar({ name, value: values.value, file, cwd });
       toast.style = Toast.Style.Success;
       toast.title = `Set ${name}`;
+      toast.message = `In ${tildify(file ?? globalConfigFile())}`;
       onDone();
       pop();
     } catch (error) {
@@ -235,6 +255,7 @@ function SetEnvForm({ cwd, onDone }: { cwd?: string; onDone: () => void }) {
   return (
     <Form
       navigationTitle="Set Environment Variable"
+      isLoading={isLoading}
       actions={
         <ActionPanel>
           <Action.SubmitForm title="Set Environment Variable" icon={Icon.Check} onSubmit={submit} />
@@ -251,11 +272,11 @@ function SetEnvForm({ cwd, onDone }: { cwd?: string; onDone: () => void }) {
       <Form.TextField id="value" title="Value" placeholder="production" />
       {cwd ? (
         <Form.Dropdown id="target" title="Target" defaultValue="project">
-          <Form.Dropdown.Item value="project" title={`Project Config (${tildify(cwd)})`} />
-          <Form.Dropdown.Item value="global" title="Global Config" />
+          <Form.Dropdown.Item value="project" title={`Project Config (${tildify(target ?? cwd)})`} />
+          <Form.Dropdown.Item value="global" title={`Global Config (${tildify(globalConfigFile())})`} />
         </Form.Dropdown>
       ) : (
-        <Form.Description title="Target" text="Global config" />
+        <Form.Description title="Target" text={`Global config (${tildify(globalConfigFile())})`} />
       )}
     </Form>
   );

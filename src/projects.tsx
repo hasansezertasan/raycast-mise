@@ -37,24 +37,29 @@ function ProjectActions({ project }: { project: string }) {
     <>
       <ActionPanel.Section title="Project">
         <Action.Push title="Install Missing Tools" icon={Icon.Download} target={run("mise install", ["install"])} />
-        <Action.Push
-          title="Run Project Checks"
-          icon={Icon.CheckCircle}
-          target={run("mise doctor project", ["doctor", "project"])}
-        />
         <Action.Push title="Run Doctor" icon={Icon.Heartbeat} target={run("mise doctor", ["doctor"])} />
-        <Action.Push title="Format Config Files" icon={Icon.Text} target={run("mise fmt", ["fmt"])} />
-        <Action.Push
-          title="Check Config Formatting"
-          icon={Icon.Text}
-          target={run("mise fmt --check", ["fmt", "--check"])}
-        />
-        <Action.Push title="Update Lockfile" icon={Icon.Lock} target={run("mise lock", ["lock"])} />
-        <Action.Push
-          title="Preview Lockfile Changes"
-          icon={Icon.Lock}
-          target={run("mise lock --dry-run", ["lock", "--dry-run"])}
-        />
+        {/* these work on the config files of a project folder; Global runs in an empty folder */}
+        {cwd ? (
+          <>
+            <Action.Push
+              title="Run Project Checks"
+              icon={Icon.CheckCircle}
+              target={run("mise doctor project", ["doctor", "project"])}
+            />
+            <Action.Push title="Format Config Files" icon={Icon.Text} target={run("mise fmt", ["fmt"])} />
+            <Action.Push
+              title="Check Config Formatting"
+              icon={Icon.Text}
+              target={run("mise fmt --check", ["fmt", "--check"])}
+            />
+            <Action.Push title="Update Lockfile" icon={Icon.Lock} target={run("mise lock", ["lock"])} />
+            <Action.Push
+              title="Preview Lockfile Changes"
+              icon={Icon.Lock}
+              target={run("mise lock --dry-run", ["lock", "--dry-run"])}
+            />
+          </>
+        ) : null}
       </ActionPanel.Section>
       <ActionPanel.Section title="Bootstrap">
         <Action.Push
@@ -147,24 +152,30 @@ function ConfigFiles({ project }: { project: string }) {
     async (dir: string | undefined) => {
       const [files, trust] = await Promise.all([
         listConfigFiles(dir),
-        dir ? getTrustStatus(dir).catch(() => []) : Promise.resolve([]),
+        // undefined when the check failed, so no file is shown as trusted or untrusted by mistake
+        dir ? getTrustStatus(dir).catch(() => undefined) : Promise.resolve([]),
       ]);
       const withTrust = files.map((file) => {
         // `mise trust --show` lists config folders; match the file or its folder
         // the longest matching folder wins, so a subfolder's own status beats its parent's
         const status = trust
-          .filter((t) => file.path === t.path || file.path.startsWith(t.path + sep))
+          ?.filter((t) => file.path === t.path || file.path.startsWith(t.path + sep))
           .sort((a, b) => b.path.length - a.path.length)[0];
-        return { ...file, trusted: status?.trusted };
+        return { ...file, trusted: status?.trusted, trustUnknown: trust === undefined };
       });
-      // only TOML files can be explained; undefined when mise is too old for `mise config explain`
+      // only TOML files can be explained
       return Promise.all(
-        withTrust.map(async (file) => ({
-          ...file,
-          problems: file.path.endsWith(".toml")
-            ? await listConfigProblems(file.path).catch(() => undefined)
-            : undefined,
-        })),
+        withTrust.map(async (file) => {
+          if (!file.path.endsWith(".toml")) return { ...file, problems: undefined, problemsError: undefined };
+          try {
+            return { ...file, problems: await listConfigProblems(file.path), problemsError: undefined };
+          } catch (e) {
+            // a mise older than `mise config explain` (2026.10.14) has nothing to check with; say so for other errors
+            const message = e instanceof Error ? e.message : String(e);
+            const unsupported = /unrecognized subcommand|unexpected argument/i.test(message);
+            return { ...file, problems: undefined, problemsError: unsupported ? undefined : message };
+          }
+        }),
       );
     },
     [cwd],
@@ -204,11 +215,16 @@ function ConfigFiles({ project }: { project: string }) {
                   },
                 ]
               : []),
-            ...(file.trusted === false
-              ? [{ tag: { value: "Untrusted", color: Color.Red } }]
-              : file.trusted
-                ? [{ tag: { value: "Trusted", color: Color.Green } }]
-                : []),
+            ...(file.problemsError
+              ? [{ tag: { value: "Not Checked", color: Color.SecondaryText }, tooltip: file.problemsError }]
+              : []),
+            ...(file.trustUnknown
+              ? [{ tag: { value: "Trust Unknown", color: Color.SecondaryText }, tooltip: "mise trust --show failed" }]
+              : file.trusted === false
+                ? [{ tag: { value: "Untrusted", color: Color.Red } }]
+                : file.trusted
+                  ? [{ tag: { value: "Trusted", color: Color.Green } }]
+                  : []),
           ]}
           actions={
             <ActionPanel>
@@ -317,7 +333,7 @@ const KIND_SECTIONS: { kind: Project["kind"]; title: string }[] = [
 ];
 
 export default function Command() {
-  const { project: current, setProject, projects, isLoadingProjects, reloadProjects } = useProject();
+  const { project: current, setProject, projects, projectsError, isLoadingProjects, reloadProjects } = useProject();
 
   const addAction = (
     <Action.Push
@@ -413,6 +429,21 @@ export default function Command() {
             })}
         </List.Section>
       ))}
+      {projectsError ? (
+        <List.Section title="Tracked by Mise">
+          <List.Item
+            icon={{ source: Icon.Warning, tintColor: Color.Orange }}
+            title="Could Not List the Projects mise Tracks"
+            subtitle={projectsError.split("\n")[0]}
+            actions={
+              <ActionPanel>
+                <Action title="Reload" icon={Icon.ArrowClockwise} onAction={reloadProjects} />
+                {addAction}
+              </ActionPanel>
+            }
+          />
+        </List.Section>
+      ) : null}
     </List>
   );
 }

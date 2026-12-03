@@ -28,7 +28,7 @@ import {
   runMise,
   uninstallTool,
 } from "./lib/mise";
-import { projectLabel, tildify } from "./lib/projects";
+import { tildify } from "./lib/projects";
 import { toolRepoUrl } from "./lib/tools";
 import { useProject, useProjectPromise } from "./lib/use-project";
 
@@ -129,10 +129,11 @@ export default function Command() {
   );
   // `mise outdated` asks the network for the latest versions, so it loads after the list
   // and is best effort: it must not delay or break the list
-  const { data: outdatedMap, revalidate: revalidateOutdated } = useProjectPromise(
-    (dir: string | undefined) => listOutdated(dir).catch((): Record<string, MiseOutdated> => ({})),
-    cwd,
-  );
+  const {
+    data: outdatedMap,
+    error: outdatedError,
+    revalidate: revalidateOutdated,
+  } = useProjectPromise((dir: string | undefined) => listOutdated(dir), cwd);
   const revalidate = () => {
     revalidateTools();
     revalidateOutdated();
@@ -152,34 +153,32 @@ export default function Command() {
   ];
   const hasMissing = rows.some((r) => r.install.installed === false);
 
-  async function copyBinPaths(name: string) {
+  /** `spec` is `name@version`, so an inactive version gives its own folders, not the active version's. */
+  async function copyBinPaths(spec: string) {
     try {
-      const paths = await getBinPaths(name, cwd);
+      const paths = await getBinPaths(spec, cwd);
       if (paths.length === 0) {
-        await showToast({ style: Toast.Style.Failure, title: "No Bin Paths", message: name });
+        await showToast({ style: Toast.Style.Failure, title: "No Bin Paths", message: spec });
         return;
       }
       await Clipboard.copy(paths.join("\n"));
-      await showToast({ style: Toast.Style.Success, title: "Copied Bin Paths", message: name });
+      await showToast({ style: Toast.Style.Success, title: "Copied Bin Paths", message: spec });
     } catch (e) {
       await showFailureToast(e, { title: "Could Not Get Bin Paths" });
     }
   }
 
-  async function removeFromConfig(row: ToolRow) {
+  async function removeFromConfig(row: ToolRow, path: string) {
     const confirmed = await confirmAlert({
       title: `Remove ${row.name} from Config?`,
-      message: row.install.source?.path
-        ? `This removes ${row.name} from ${tildify(row.install.source.path)} and removes unused installs.`
-        : `This runs \`mise unuse ${row.name}\` for ${projectLabel(project)}. It edits the config file and removes unused installs.`,
+      message: `This removes ${row.name} from ${tildify(path)} and removes unused installs.`,
       primaryAction: { title: "Remove", style: Alert.ActionStyle.Destructive },
     });
     if (!confirmed) return false;
     const toast = await showToast({ style: Toast.Style.Animated, title: `Removing ${row.name}…` });
     try {
       // name the file the tool comes from; mise's own choice skips override files
-      const path = row.install.source?.path;
-      await runMise(["unuse", ...(path ? ["--path", path] : []), row.name], { cwd });
+      await runMise(["unuse", "--path", path, row.name], { cwd });
       toast.style = Toast.Style.Success;
       toast.title = `Removed ${row.name}`;
       revalidate();
@@ -352,12 +351,13 @@ export default function Command() {
                   />
                 </>
               ) : null}
-              {install.source ? (
+              {/* a version set by a variable such as MISE_NODE_VERSION has a source without a file to edit */}
+              {install.source?.path ? (
                 <Action
                   title="Remove from Config"
                   icon={Icon.MinusCircle}
                   style={Action.Style.Destructive}
-                  onAction={() => removeFromConfig(row)}
+                  onAction={() => removeFromConfig(row, install.source?.path as string)}
                 />
               ) : null}
               {!missing ? (
@@ -384,7 +384,7 @@ export default function Command() {
                 />
               ) : null}
               {!missing ? (
-                <Action title="Copy Bin Paths" icon={Icon.Clipboard} onAction={() => copyBinPaths(name)} />
+                <Action title="Copy Bin Paths" icon={Icon.Clipboard} onAction={() => copyBinPaths(spec)} />
               ) : null}
             </ActionPanel.Section>
             <ActionPanel.Section>
@@ -423,6 +423,20 @@ export default function Command() {
           }
         />
       )}
+      {outdatedError && rows.length > 0 ? (
+        <List.Section title="Updates">
+          <List.Item
+            icon={{ source: Icon.Warning, tintColor: Color.Orange }}
+            title="Could Not Check for Newer Versions"
+            subtitle={outdatedError.message.split("\n")[0]}
+            actions={
+              <ActionPanel>
+                <Action title="Check Again" icon={Icon.ArrowClockwise} onAction={revalidateOutdated} />
+              </ActionPanel>
+            }
+          />
+        </List.Section>
+      ) : null}
       {groups.map((g) => {
         const items = rows.filter((r) => groupOf(r.install) === g.id);
         return items.length > 0 ? (
