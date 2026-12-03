@@ -1,6 +1,12 @@
 import { basename, dirname, join, sep } from "node:path";
 import { isMiseConfigFile } from "./env";
-import { globalConfigDir, globalConfigFileOverride, listConfigFiles, MiseConfigFile } from "./mise";
+import {
+  defaultConfigFilename,
+  globalConfigDir,
+  globalConfigFileOverride,
+  listConfigFiles,
+  MiseConfigFile,
+} from "./mise";
 import { configRoot } from "./projects";
 
 /** The file `mise settings set/unset` and `mise set --global` write. */
@@ -19,7 +25,8 @@ const MISE_TOML = /^\.?mise(\.[^/\\]+)?\.toml$/;
 
 /**
  * The file mise writes for a project (`mise set`, `mise settings set --local`, `mise tasks add`): the
- * lowest-precedence config file in the nearest folder that has one, else `mise.toml` in the folder itself.
+ * lowest-precedence config file in the nearest folder that has one, else a new `mise.toml` (or the name in
+ * MISE_DEFAULT_CONFIG_FILENAME) in the folder itself.
  * So in a subfolder without a config of its own, mise edits the parent's mise.toml.
  * See https://mise.jdx.dev/configuration.html#target-file-for-write-operations
  *
@@ -37,7 +44,7 @@ export function projectWriteTarget(cwd: string, configs: MiseConfigFile[]): stri
     if (own.length > 0) return own[own.length - 1].path;
     if (dirname(dir) === dir) break;
   }
-  return join(cwd, "mise.toml");
+  return join(cwd, defaultConfigFilename());
 }
 
 export interface WriteTarget {

@@ -38,8 +38,10 @@ export function envGroup(entry: MiseEnvEntry): EnvGroup {
 /**
  * `export KEY="value"` with the characters that are special inside double quotes escaped.
  * Newlines stay literal: a shell keeps them inside double quotes, while `\n` would stay a backslash and an n.
+ * On Windows it is a PowerShell assignment, `$env:KEY = 'value'`, where only `'` is special (doubled).
  */
 export function toExport(name: string, value: string): string {
+  if (process.platform === "win32") return `$env:${name} = '${value.replace(/'/g, "''")}'`;
   const escaped = value.replace(/[\\"$`]/g, "\\$&");
   return `export ${name}="${escaped}"`;
 }

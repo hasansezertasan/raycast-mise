@@ -126,6 +126,16 @@ export function globalConfigDir(): string {
   return envPath("MISE_CONFIG_DIR") ?? join(envPath("XDG_CONFIG_HOME") ?? join(homedir(), ".config"), "mise");
 }
 
+/** The machine-wide config folder: MISE_SYSTEM_CONFIG_DIR, else /etc/mise (`\etc\mise` on the current drive on Windows). */
+export function systemConfigDir(): string {
+  return envPath("MISE_SYSTEM_CONFIG_DIR") ?? resolve("/etc/mise");
+}
+
+/** The file name mise creates for a new project config: MISE_DEFAULT_CONFIG_FILENAME, else mise.toml. */
+export function defaultConfigFilename(): string {
+  return process.env.MISE_DEFAULT_CONFIG_FILENAME?.trim() || "mise.toml";
+}
+
 /** A global config file that replaces the usual one (MISE_GLOBAL_CONFIG_FILE, or its old name MISE_CONFIG_FILE). */
 export function globalConfigFileOverride(): string | undefined {
   return envPath("MISE_GLOBAL_CONFIG_FILE") ?? envPath("MISE_CONFIG_FILE");
@@ -216,10 +226,25 @@ export async function spawnMise(args: string[], options: RunOptions, handlers: S
   return child;
 }
 
+/** How long a stopped process group gets to exit after SIGTERM before it is killed. */
+const KILL_GRACE_MS = 3000;
+
 export function stopProcess(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   try {
-    if (!isWindows && child.pid) process.kill(-child.pid, "SIGTERM");
+    if (!isWindows && child.pid) {
+      const group = -child.pid;
+      process.kill(group, "SIGTERM");
+      // a task that traps or ignores SIGTERM would keep running, so kill what is left of the group
+      setTimeout(() => {
+        try {
+          process.kill(group, 0);
+          process.kill(group, "SIGKILL");
+        } catch {
+          // the group has exited
+        }
+      }, KILL_GRACE_MS).unref();
+    }
     // Windows keeps a dead parent's children running, so end the whole tree
     else if (child.pid) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
     else child.kill();
