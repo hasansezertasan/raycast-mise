@@ -107,13 +107,17 @@ function usageLevel(cmd: UsageCmd, key: string, word?: string): UsageLevel {
   };
 }
 
-/** The task and each of its subcommands (`cmd "staging" { … }`), depth first. */
+/**
+ * The task and each of its subcommands (`cmd "staging" { … }`), depth first. A command that sets
+ * `subcommand_required` cannot run on its own, so only its subcommands are offered.
+ */
 export function usagePaths(root: UsageCmd, task: string): UsagePath[] {
   const out: UsagePath[] = [];
   const walk = (cmd: UsageCmd, levels: UsageLevel[], path: string[]) => {
-    out.push({ key: path.join(" "), title: [task, ...path].join(" "), levels });
-    for (const [name, sub] of Object.entries(cmd.subcommands ?? {})) {
-      if (sub.hide) continue;
+    const subs = Object.entries(cmd.subcommands ?? {}).filter(([, sub]) => !sub.hide);
+    if (!(cmd.subcommand_required && subs.length > 0))
+      out.push({ key: path.join(" "), title: [task, ...path].join(" "), levels });
+    for (const [name, sub] of subs) {
       const next = [...path, name];
       walk(sub, [...levels, usageLevel(sub, next.join(" "), name)], next);
     }
@@ -122,8 +126,9 @@ export function usagePaths(root: UsageCmd, task: string): UsagePath[] {
   return out;
 }
 
+/** Whether the task needs the form: a command to pick (even a single required subcommand) or fields to fill. */
 const hasFields = (paths: UsagePath[]) =>
-  paths.length > 1 || paths.some((p) => p.levels.some((l) => l.args.length > 0 || l.flags.length > 0));
+  paths.length > 1 || paths.some((p) => p.key !== "" || p.levels.some((l) => l.args.length > 0 || l.flags.length > 0));
 
 type FormValue = string | boolean | string[];
 type FormValues = Record<string, FormValue>;
@@ -231,7 +236,12 @@ function validate(levels: UsageLevel[], values: FormValues): Record<string, stri
           errors[id] = `Enter a whole number from 0 to ${MAX_COUNT}`;
         continue;
       }
-      if (!flag.arg) continue;
+      if (!flag.arg) {
+        // a required flag without a value has to be passed, unless it is on by default
+        const defaultOn = asArray(flag.default).join(" ") === "true";
+        if (flag.required && !flag.env && !defaultOn && value !== true) errors[id] = "Required";
+        continue;
+      }
       const items = fieldItems(value, flag.var);
       if (flag.required && !flag.env && items.length === 0) errors[id] = "Required";
       else if (flag.var && items.length > 0) {
@@ -371,6 +381,8 @@ function LevelFields({
               title={flagTitle(flag)}
               label={flag.help ?? flag.name}
               defaultValue={def.join(" ") === "true"}
+              error={errors[id] || undefined}
+              onChange={clear(id)}
             />
           );
         }
@@ -436,7 +448,7 @@ function TaskArgsForm({
         </ActionPanel>
       }
     >
-      {paths.length > 1 ? (
+      {paths.length > 1 || paths[0]?.key ? (
         <Form.Dropdown id="command" title="Command" value={selected} onChange={setSelected}>
           {paths.map((p) => (
             <Form.Dropdown.Item key={p.key} title={p.title} value={p.key} />

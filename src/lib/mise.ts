@@ -98,9 +98,10 @@ function childEnv(bin: string, extra?: Record<string, string>): NodeJS.ProcessEn
   const current = process.env.PATH ?? "";
   const parts = [...current.split(delimiter).filter(Boolean)];
   for (const p of extraPaths) if (!parts.includes(p)) parts.push(p);
-  // the environment profile (mise.<env>.toml) chosen in the preferences, as if MISE_ENV were exported in a shell
+  // the environment profile (mise.<env>.toml) chosen in the preferences, as if MISE_ENV were exported in a shell;
+  // an empty preference means none, so a MISE_ENV inherited from Raycast's own environment is dropped
   const profile = getPreferenceValues<Preferences>().miseEnv?.trim();
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: parts.join(delimiter),
     NO_COLOR: "1",
@@ -108,6 +109,8 @@ function childEnv(bin: string, extra?: Record<string, string>): NodeJS.ProcessEn
     ...(profile ? { MISE_ENV: profile } : {}),
     ...extra,
   };
+  if (!profile && !extra?.MISE_ENV) delete env.MISE_ENV;
+  return env;
 }
 
 /** `~/x` → `/Users/me/x`; mise prints home-relative paths this way and accepts them in its variables. */
@@ -362,6 +365,8 @@ export interface UsageCmd {
   args?: UsageArg[];
   flags?: UsageFlag[];
   subcommands?: Record<string, UsageCmd>;
+  /** the command cannot run without one of its subcommands */
+  subcommand_required?: boolean;
   help?: string;
   hide?: boolean;
 }
