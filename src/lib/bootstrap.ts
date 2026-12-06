@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { expandHome, listConfigFiles, runMiseJson } from "./mise";
 
 /** Where an entry is declared: the TOML table and the key inside it, e.g. `[bootstrap.packages]` and `"brew:jq"`. */
@@ -42,6 +43,8 @@ const OK_STATES = new Set([
   "up_to_date",
   "unchanged",
   "available",
+  // a package declared `state = "absent"` that is not installed
+  "absent",
 ]);
 
 /** States that need no action, and none is possible (wrong OS, nothing to inspect). */
@@ -72,7 +75,13 @@ interface BootstrapStatus {
     string,
     {
       available?: boolean;
-      packages: { package: string; requested_version: string; installed_version?: string | null; state: string }[];
+      packages: {
+        package: string;
+        requested_version: string;
+        desired_state?: string;
+        installed_version?: string | null;
+        state: string;
+      }[];
     }
   >;
   files?: Resource[];
@@ -101,6 +110,88 @@ interface BootstrapStatus {
   systemd?: { available?: boolean; units?: { name: string; unit: string; state: string }[] };
   login_shell?: { available: boolean; shell: string; current: string | null; user: string; state: string } | null;
   tools?: { tool: string; requested_version: string; resolved_version: string; state: string }[];
+  user_services?: {
+    name: string;
+    scope?: string;
+    current: string;
+    desired: string;
+    action: string;
+    path?: string;
+    command?: string;
+  }[];
+  launchd_daemons?: {
+    available?: boolean;
+    daemons?: { name: string; label: string; path: string; loaded?: boolean; state: string }[];
+  };
+  macos_power?: {
+    available?: boolean;
+    entries?: { name: string; value: unknown; current: string | null; state: string }[];
+  };
+  macos_expect?: {
+    available?: boolean;
+    entries?: { name: string; expected: string; current: string | null; state: string }[];
+  };
+  [section: string]: unknown;
+}
+
+/** Keys of the report that are read above, or that are not sections of entries. */
+const HANDLED_KEYS = new Set([
+  "secrets",
+  "accounts",
+  "packages",
+  "files",
+  "services",
+  "user_services",
+  "firewall",
+  "compose",
+  "repos",
+  "dotfiles",
+  "mise_shell_activate",
+  "macos_defaults",
+  "launchd",
+  "launchd_daemons",
+  "systemd",
+  "login_shell",
+  "tools",
+  "macos_power",
+  "macos_expect",
+  "last_applied",
+]);
+
+/** Sections without a known shape: where their entries are declared, so "Open Entry Definition" can look there. */
+const GENERIC_TABLES: Record<string, { label: string; table: string[] }> = {
+  macos_login_items: { label: "macOS Login Items", table: ["bootstrap", "settings", "macos", "login_items"] },
+  macos_spotlight: { label: "macOS Spotlight", table: ["bootstrap", "settings", "macos", "spotlight"] },
+  plugin_deps: { label: "Package Plugins", table: ["bootstrap", "plugins"] },
+};
+
+const humanize = (key: string) => key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const describe = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value));
+
+/**
+ * Entries of a section whose shape this extension does not know: the rows of the list (or of the first list
+ * inside the section's object), each shown with its name, its state and its other plain fields.
+ */
+function genericEntries(key: string, value: unknown, table: string[]): BootstrapEntry[] {
+  const rows: unknown[] = Array.isArray(value)
+    ? value
+    : isRecord(value)
+      ? (Object.values(value).find(Array.isArray) ?? (value.state !== undefined ? [value] : []))
+      : [];
+  return rows.filter(isRecord).map((row, i) => {
+    const id = isRecord(row.id) ? row.id : undefined;
+    const name = String(row.name ?? row.label ?? id?.name ?? row.path ?? row.target ?? row.key ?? `${key} ${i + 1}`);
+    const rawState = row.state ?? row.action;
+    const state = rawState === "noop" ? "unchanged" : typeof rawState === "string" ? rawState : "unknown";
+    const facts = Object.entries(row)
+      .filter(([, v]) => v !== null && v !== "" && typeof v !== "object" && describe(v).length <= 200)
+      .map(([k, v]) => `${humanize(k)}: ${describe(v)}`);
+    return { id: `${key}:${name}`, label: name, facts, state, definition: { tablePath: table, key: name } };
+  });
 }
 
 /** The table each declarative resource kind is declared in. */
@@ -160,7 +251,11 @@ export function bootstrapSections(status: BootstrapStatus): BootstrapSection[] {
         id: `package:${manager}:${p.package}`,
         label: `${manager}:${p.package}`,
         detail: p.installed_version || p.requested_version,
-        facts: [`Requested: ${p.requested_version}`, `Installed: ${p.installed_version || "-"}`],
+        facts: [
+          `Requested: ${p.requested_version}`,
+          ...(p.desired_state ? [`Desired: ${p.desired_state}`] : []),
+          `Installed: ${p.installed_version || "-"}`,
+        ],
         state: info.available === false ? "unavailable" : p.state,
         definition: { tablePath: ["bootstrap", "packages"], key: `${manager}:${p.package}` },
       })),
@@ -217,7 +312,7 @@ export function bootstrapSections(status: BootstrapStatus): BootstrapSection[] {
       detail: e.current ?? undefined,
       facts: [`Wanted: ${JSON.stringify(e.value)}`, `Current: ${e.current ?? "-"}`],
       state: status.macos_defaults?.available === false ? "unavailable" : e.state,
-      definition: { tablePath: ["bootstrap", "macos", "defaults", e.domain], key: e.key },
+      definition: { tablePath: ["bootstrap", "settings", "macos", "defaults", e.domain], key: e.key },
     })),
   );
   add(
@@ -256,6 +351,55 @@ export function bootstrapSections(status: BootstrapStatus): BootstrapSection[] {
     ]);
   }
   add(
+    "User Services",
+    (status.user_services ?? []).map((u) => ({
+      id: `user-service:${u.name}`,
+      label: u.name,
+      detail: u.current,
+      facts: [
+        `Current: ${u.current}`,
+        `Desired: ${u.desired}`,
+        ...(u.command ? [`Command: ${u.command}`] : []),
+        ...(u.path ? [`Path: ${u.path}`] : []),
+      ],
+      state: u.action === "noop" ? "unchanged" : u.action,
+      definition: { tablePath: ["bootstrap", "services"], key: u.name },
+    })),
+  );
+  add(
+    "Launchd Daemons",
+    (status.launchd_daemons?.daemons ?? []).map((d) => ({
+      id: `launchd-daemon:${d.name}`,
+      label: d.name,
+      detail: d.label,
+      facts: [`Label: ${d.label}`, `Plist: ${d.path}`, `Loaded: ${d.loaded ? "yes" : "no"}`],
+      state: status.launchd_daemons?.available === false ? "unavailable" : d.state,
+      definition: { tablePath: ["bootstrap", "macos", "launchd", "daemons"], key: d.name },
+    })),
+  );
+  add(
+    "macOS Power",
+    (status.macos_power?.entries ?? []).map((e) => ({
+      id: `power:${e.name}`,
+      label: e.name,
+      detail: e.current ?? undefined,
+      facts: [`Wanted: ${JSON.stringify(e.value)}`, `Current: ${e.current ?? "-"}`],
+      state: status.macos_power?.available === false ? "unavailable" : e.state,
+      definition: { tablePath: ["bootstrap", "settings", "macos", "power"], key: e.name },
+    })),
+  );
+  add(
+    "macOS Expectations",
+    (status.macos_expect?.entries ?? []).map((e) => ({
+      id: `expect:${e.name}`,
+      label: e.name,
+      detail: e.current ?? undefined,
+      facts: [`Expected: ${e.expected}`, `Current: ${e.current ?? "-"}`],
+      state: status.macos_expect?.available === false ? "unavailable" : e.state,
+      definition: { tablePath: ["bootstrap", "settings", "macos", "expect"], key: e.name },
+    })),
+  );
+  add(
     "Tools",
     (status.tools ?? []).map((t) => ({
       id: `tool:${t.tool}`,
@@ -266,6 +410,12 @@ export function bootstrapSections(status: BootstrapStatus): BootstrapSection[] {
       definition: { tablePath: ["tools"], key: t.tool },
     })),
   );
+  // a section mise adds later, or whose shape is not known here, is listed rather than dropped
+  for (const [key, value] of Object.entries(status)) {
+    if (HANDLED_KEYS.has(key)) continue;
+    const known = GENERIC_TABLES[key];
+    add(known?.label ?? humanize(key), genericEntries(key, value, known?.table ?? ["bootstrap"]));
+  }
   return sections;
 }
 
@@ -277,15 +427,24 @@ export async function getBootstrapStatus(cwd: string): Promise<BootstrapSection[
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** The ways an entry's key can be written: as reported, and with the home folder collapsed to `~`. */
+function keyVariants(key: string): string[] {
+  const home = homedir();
+  const collapsed = key === home || key.startsWith(`${home}/`) ? `~${key.slice(home.length)}` : undefined;
+  return collapsed ? [key, collapsed] : [key];
+}
+
+const keyAlternatives = (keys: string[]) =>
+  keys.map((k) => `"${escapeRegExp(k)}"|'${escapeRegExp(k)}'|${escapeRegExp(k)}`).join("|");
+
 /**
- * The 1-based line where `definition` is written in `text`: inside its `[table]` when the file has one,
- * else anywhere the key stands in key position (bare or quoted).
+ * The 1-based line where `definition` is written in `text`: inside its `[table]`, as a dotted key
+ * (`bootstrap.packages."brew:jq" = ...`) or as a table of its own (`[bootstrap.files."/x"]`).
  */
 export function findDefinitionLine(text: string, { tablePath, key }: BootstrapDefinition): number | undefined {
   const lines = text.split("\n");
-  const keyPattern = new RegExp(
-    `^\\s*(?:"${escapeRegExp(key)}"|'${escapeRegExp(key)}'|${escapeRegExp(key)})\\s*(?:=|\\.)`,
-  );
+  const alternatives = keyAlternatives(keyVariants(key));
+  const keyPattern = new RegExp(`^\\s*(?:${alternatives})\\s*(?:=|\\.)`);
   const table = tablePath.join(".");
   const header = lines.findIndex((l) => {
     const name = l.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/)?.[1]?.replace(/\s+/g, "");
@@ -296,13 +455,18 @@ export function findDefinitionLine(text: string, { tablePath, key }: BootstrapDe
       if (keyPattern.test(lines[i])) return i + 1;
     }
   }
-  // a dotted key (`bootstrap.packages."brew:jq" = ...`) or a table of its own (`[bootstrap.files."/x"]`)
-  const own = new RegExp(
-    `^\\s*\\[?\\s*${escapeRegExp(table)}\\.(?:"${escapeRegExp(key)}"|'${escapeRegExp(key)}'|${escapeRegExp(key)})\\b`,
-  );
+  const own = new RegExp(`^\\s*\\[?\\s*${escapeRegExp(table)}\\.(?:${alternatives})(?=[\\s.\\]=]|$)`);
   const dotted = lines.findIndex((l) => own.test(l));
-  if (dotted >= 0) return dotted + 1;
-  const anywhere = lines.findIndex((l) => keyPattern.test(l) || l.includes(`"${key}"`));
+  return dotted >= 0 ? dotted + 1 : undefined;
+}
+
+/** A weaker match for when the exact table has no such key: the key in key position or quoted, outside comments. */
+export function findLooseDefinitionLine(text: string, { key }: BootstrapDefinition): number | undefined {
+  const keys = keyVariants(key);
+  const keyPattern = new RegExp(`^\\s*(?:${keyAlternatives(keys)})\\s*(?:=|\\.)`);
+  const anywhere = text
+    .split("\n")
+    .findIndex((l) => !/^\s*#/.test(l) && (keyPattern.test(l) || keys.some((k) => l.includes(`"${k}"`))));
   return anywhere >= 0 ? anywhere + 1 : undefined;
 }
 
@@ -319,11 +483,17 @@ export async function locateDefinition(entry: BootstrapEntry, cwd: string): Prom
     ...(await listConfigFiles(cwd)).map((f) => expandHome(f.path)).filter((p) => p.endsWith(".toml")),
   ];
   const fallback: DefinitionLocation | undefined = entry.config ? { file: entry.config } : undefined;
+  const texts = new Map<string, string>();
   for (const file of new Set(files)) {
     const text = await readFile(file, "utf8").catch(() => undefined);
-    if (text === undefined) continue;
-    const line = findDefinitionLine(text, entry.definition);
-    if (line !== undefined) return { file, line };
+    if (text !== undefined) texts.set(file, text);
+  }
+  // the exact table in any file beats a loose match in an earlier one
+  for (const find of [findDefinitionLine, findLooseDefinitionLine]) {
+    for (const [file, text] of texts) {
+      const line = find(text, entry.definition);
+      if (line !== undefined) return { file, line };
+    }
   }
   return fallback;
 }
