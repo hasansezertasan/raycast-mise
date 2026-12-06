@@ -1,8 +1,17 @@
 import { existsSync } from "node:fs";
 import { realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { DAEMON_ENV, daemonAction, listConfigFiles, MiseDaemon, runMise, runMiseJson } from "./mise";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  DAEMON_ENV,
+  daemonAction,
+  expandHome,
+  globalConfigDir,
+  listConfigFiles,
+  MiseDaemon,
+  runMise,
+  runMiseJson,
+} from "./mise";
 
 export interface DaemonGroup {
   name: string;
@@ -18,15 +27,24 @@ export function parseDaemonGroups(text: string): DaemonGroup[] {
   const groups: DaemonGroup[] = [];
   const strings = (list: string) => [...list.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]);
   const unquote = (name: string) => name.trim().replace(/^"|"$/g, "");
-  // the text before the first `[table]` holds the `name = [...]` groups; each table is one group
-  const [inline, ...tables] = text.split(/^(?=\[)/m);
-  for (const m of inline.matchAll(/^([\w.-]+|"[^"]+")\s*=\s*\[([^\]]*)\]/gm)) {
-    groups.push({ name: unquote(m[1]), members: strings(m[2]) });
+  // cut the text into the part before the first `[table]` (the `name = [...]` groups) and one part per table
+  const sections: { header?: string; body: string[] }[] = [{ body: [] }];
+  for (const line of text.split("\n")) {
+    const header = line.match(/^\[([^\]\n]+)\]\s*$/);
+    if (header) sections.push({ header: header[1], body: [] });
+    else sections.at(-1)?.body.push(line);
   }
-  for (const table of tables) {
-    const header = table.match(/^\[([^\]\n]+)\]/);
-    const daemons = table.match(/^daemons\s*=\s*\[([^\]]*)\]/m);
-    if (header && daemons) groups.push({ name: unquote(header[1]), members: strings(daemons[1]) });
+  for (const { header, body } of sections) {
+    const part = body.join("\n");
+    if (header === undefined) {
+      for (const m of part.matchAll(/^([\w.-]+|"[^"]+")\s*=\s*\[([^\]]*)\]/gm)) {
+        groups.push({ name: unquote(m[1]), members: strings(m[2]) });
+      }
+    } else {
+      // a `[name]` table is one group
+      const daemons = part.match(/^daemons\s*=\s*\[([^\]]*)\]/m);
+      if (daemons) groups.push({ name: unquote(header), members: strings(daemons[1]) });
+    }
   }
   return groups;
 }
@@ -62,6 +80,10 @@ export function inGroup(group: DaemonGroup, daemon: MiseDaemon): boolean {
 
 export const daemonGroupAction = (action: "start" | "stop" | "restart", cwd: string, group: string) =>
   daemonAction(action, cwd, { group });
+
+export function isRunningStatus(status: string): boolean {
+  return /running|up|ready|start/i.test(status);
+}
 
 export function isFailedStatus(status: string): boolean {
   return /fail|error|crash/i.test(status);
@@ -138,34 +160,63 @@ export async function setDaemonEnabled(cwd: string, id: string, enabled: boolean
 
 // ---------- data ----------
 
+/** Where mise keeps its own state and data: the env override, else the XDG folder, else the default. */
+function miseFolder(override: string, xdg: string, fallback: string[]): string {
+  const set = process.env[override]?.trim();
+  if (set) return resolve(expandHome(set));
+  const base = process.env[xdg]?.trim();
+  return base ? join(resolve(expandHome(base)), "mise") : join(homedir(), ...fallback, "mise");
+}
+
+const isInside = (folder: string, path: string) => {
+  const rel = relative(folder, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+};
+
 /**
- * The data folder of a preset, when it is safe to delete it: absolute, and neither the filesystem root,
- * the home folder, nor a folder holding the home folder or the project.
+ * The data folder of a preset, when it is safe to delete it: absolute, below the home folder or below
+ * the daemon's own state folder (mise keeps preset data in `<mise state>/daemons/<project>/data/<name>`),
+ * and neither the project, nor the home folder, nor mise's config, state or data folder, nor a folder
+ * holding any of them.
  */
-export async function resettableDataDir(daemon: MiseDaemon): Promise<string | undefined> {
+export async function resettableDataDir(daemon: MiseDaemon, cwd: string): Promise<string | undefined> {
   if (!daemon.data_dir || !isAbsolute(daemon.data_dir)) return undefined;
   const real = (path: string) => realpath(path).catch(() => resolve(path));
   const dataDir = await real(daemon.data_dir);
   if (dirname(dataDir) === dataDir) return undefined;
-  const keep = await Promise.all([homedir(), ...(daemon.root ? [daemon.root] : [])].map(real));
-  const unsafe = keep.some((kept) => {
-    const rel = relative(dataDir, kept);
-    // `kept` is the folder itself or inside it
-    return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
-  });
+  const home = await real(homedir());
+  const stateDir = daemon.state_dir ? await real(daemon.state_dir) : undefined;
+  if (!isInside(home, dataDir) && !(stateDir && isInside(stateDir, dataDir))) return undefined;
+  const keep = await Promise.all(
+    [
+      homedir(),
+      cwd,
+      daemon.root,
+      daemon.state_dir,
+      globalConfigDir(),
+      miseFolder("MISE_STATE_DIR", "XDG_STATE_HOME", [".local", "state"]),
+      miseFolder("MISE_DATA_DIR", "XDG_DATA_HOME", [".local", "share"]),
+    ]
+      .filter((path): path is string => Boolean(path))
+      .map(real),
+  );
+  // a kept folder is the data folder itself or inside it
+  const unsafe = keep.some((kept) => kept === dataDir || isInside(dataDir, kept));
   return unsafe ? undefined : dataDir;
 }
 
 /**
  * Reset a preset's data the way the mise docs describe: stop it, remove its data folder, start it again
- * (which initializes fresh data).
+ * (which initializes fresh data). A daemon that was not running stays stopped: `mise daemons stop` fails
+ * without a supervisor, and nobody asked to start it.
  */
 export async function resetDaemonData(daemon: MiseDaemon, cwd: string): Promise<void> {
-  const dataDir = await resettableDataDir(daemon);
+  const dataDir = await resettableDataDir(daemon, cwd);
   if (!dataDir) throw new Error(`${daemon.name} has no data folder that is safe to reset.`);
-  await daemonAction("stop", cwd, { id: daemon.id });
+  const wasRunning = isRunningStatus(daemon.status);
+  if (wasRunning) await daemonAction("stop", cwd, { id: daemon.id });
   await rm(dataDir, { recursive: true, force: true });
-  await daemonAction("start", cwd, { id: daemon.id });
+  if (wasRunning) await daemonAction("start", cwd, { id: daemon.id });
 }
 
 /** The folder to show for a daemon: the preset's data, else pitchfork's state folder, if it exists. */

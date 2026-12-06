@@ -11,6 +11,7 @@ import {
   getSupervisorInfo,
   inGroup,
   isFailedStatus,
+  isRunningStatus,
   listDaemonGroups,
   resetDaemonData,
   resettableDataDir,
@@ -36,10 +37,6 @@ function statusTag(status: string): List.Item.Accessory {
         ? Color.Yellow
         : Color.SecondaryText;
   return { tag: { value: status, color } };
-}
-
-function isRunning(status: string) {
-  return /running|up|ready|start/i.test(status);
 }
 
 interface LoadedDaemons {
@@ -160,7 +157,7 @@ export default function Command() {
 
   async function resetData(daemon: MiseDaemon) {
     if (!cwd) return;
-    const dataDir = await resettableDataDir(daemon);
+    const dataDir = await resettableDataDir(daemon, cwd);
     if (!dataDir) {
       await showToast({
         style: Toast.Style.Failure,
@@ -258,12 +255,13 @@ export default function Command() {
     >
       {emptyView()}
       {data?.map((daemon) => {
-        const running = isRunning(daemon.status);
+        const running = isRunningStatus(daemon.status);
         const reported = supervisor?.daemons.get(daemon.id);
         const disabled = reported?.disabled === true;
         const failure =
           daemon.error ??
-          reported?.error ??
+          // pitchfork keeps the last error after a daemon recovered
+          (isFailedStatus(daemon.status) ? reported?.error : undefined) ??
           (isFailedStatus(daemon.status) ? `The daemon ended with status ${daemon.status}.` : undefined);
         const memberOf = groups.filter((g) => inGroup(g, daemon));
         const folders = daemonFolders(daemon);
