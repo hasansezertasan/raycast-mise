@@ -78,9 +78,10 @@ export function StateEmptyView({ error, emptyTitle, emptyDescription, onReload, 
         title="Mise Command Failed"
         description={error.message}
         actions={
-          onReload ? (
+          onReload || extraActions ? (
             <ActionPanel>
-              <Action title="Reload" icon={Icon.ArrowClockwise} onAction={onReload} />
+              {extraActions}
+              {onReload ? <Action title="Reload" icon={Icon.ArrowClockwise} onAction={onReload} /> : null}
             </ActionPanel>
           ) : undefined
         }

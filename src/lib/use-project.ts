@@ -34,8 +34,12 @@ export function useProject() {
  * While another project loads, usePromise still holds the previous project's result; showing it
  * would let actions run against the new folder with the old rows.
  */
-export function useProjectPromise<T>(fn: (cwd: string | undefined) => Promise<T>, cwd: string | undefined) {
-  const result = usePromise(async (dir: string | undefined) => ({ dir, value: await fn(dir) }), [cwd]);
+export function useProjectPromise<T>(
+  fn: (cwd: string | undefined) => Promise<T>,
+  cwd: string | undefined,
+  options?: { onError?: (error: Error) => void },
+) {
+  const result = usePromise(async (dir: string | undefined) => ({ dir, value: await fn(dir) }), [cwd], options);
   const fresh = result.data !== undefined && result.data.dir === cwd;
   return {
     isLoading: result.isLoading || (!fresh && !result.error),

@@ -440,8 +440,9 @@ export async function uninstallTool(name: string, version: string): Promise<void
   await runMise(["uninstall", `${name}@${version}`]);
 }
 
-export const listTasks = (cwd?: string, hidden = false) =>
-  runMiseJson<MiseTask[]>(["tasks", "ls", ...(hidden ? ["--hidden"] : [])], { cwd });
+/** `all` lists the tasks of every monorepo project, not only those in the current directory's hierarchy. */
+export const listTasks = (cwd?: string, hidden = false, all = false) =>
+  runMiseJson<MiseTask[]>(["tasks", "ls", ...(hidden ? ["--hidden"] : []), ...(all ? ["--all"] : [])], { cwd });
 export const getTaskInfo = (task: string, cwd?: string) => runMiseJson<MiseTaskInfo>(["tasks", "info", task], { cwd });
 export const getTaskDeps = (task: string | undefined, cwd?: string) =>
   runMise(["tasks", "deps", ...(task ? [task] : [])], { cwd });
@@ -657,4 +658,72 @@ export interface MiseDoctorReport {
 export async function getProjectChecks(cwd: string): Promise<MiseDoctorReport> {
   const out = await runMise(["doctor", "project", "--json"], { cwd, tolerateFailure: true });
   return JSON.parse(out) as MiseDoctorReport;
+}
+
+// ---------- Monorepo, affected tasks and validation ----------
+
+/** Why `mise run --affected` picked a project or a task. Other types may appear in newer mise versions. */
+export interface MiseAffectedReason {
+  type: string;
+  path?: string;
+  dependency?: string;
+}
+
+export interface MiseAffectedProject {
+  id: string;
+  root: string;
+  reasons?: MiseAffectedReason[];
+}
+
+export interface MiseAffectedTask {
+  name: string;
+  /** project ids; only in a monorepo */
+  projects?: string[];
+  /** only outside a monorepo */
+  reasons?: MiseAffectedReason[];
+  dependencies?: { name: string; projects?: string[] }[];
+}
+
+export interface MiseAffected {
+  base: string;
+  head: string;
+  /** missing outside a monorepo */
+  projects?: MiseAffectedProject[];
+  tasks: MiseAffectedTask[];
+}
+
+/**
+ * Flags that select the affected projects, before the task names. The base is joined to its flag, so a
+ * revision that starts with `-` is still read as a value.
+ */
+export function affectedFlags(base?: string): string[] {
+  const trimmed = base?.trim();
+  return trimmed ? ["--affected", `--affected-base=${trimmed}`] : ["--affected"];
+}
+
+/** What `mise run --affected <task>` would run (`*` for every task). Nothing runs. */
+export async function listAffected(task: string, base?: string, cwd?: string): Promise<MiseAffected> {
+  const stdout = await runMise(["run", ...affectedFlags(base), "--affected-json", task], { cwd });
+  return JSON.parse(stdout) as MiseAffected;
+}
+
+export interface MiseTaskIssue {
+  task: string;
+  severity: string;
+  category: string;
+  message: string;
+  details?: string | null;
+}
+
+export interface MiseTasksValidation {
+  tasks_validated: number;
+  errors: number;
+  warnings: number;
+  issues: MiseTaskIssue[];
+}
+
+/** mise exits 1 when it finds an error but still prints the report, so a failure with a report is not thrown. */
+export async function validateTasks(cwd?: string): Promise<MiseTasksValidation> {
+  const stdout = await runMise(["tasks", "validate", "--json"], { cwd, tolerateFailure: true });
+  return JSON.parse(stdout) as MiseTasksValidation;
 }

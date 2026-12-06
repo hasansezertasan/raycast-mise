@@ -17,7 +17,9 @@ import { showFailureToast, useCachedPromise, useCachedState, usePromise } from "
 import { sep } from "node:path";
 import { Fragment, useState } from "react";
 import { ProjectDropdown } from "./components/ProjectDropdown";
+import { AffectedTasksView } from "./components/AffectedTasksView";
 import { StreamedRun } from "./components/StreamedRun";
+import { TaskValidationView } from "./components/TaskValidationView";
 import { CreateTaskForm } from "./create-task";
 import { StateEmptyView } from "./lib/empty-view";
 import {
@@ -32,6 +34,13 @@ import {
   type UsageFlag,
 } from "./lib/mise";
 import { projectLabel, tildify } from "./lib/projects";
+import {
+  localTaskNames,
+  normalizeGroupMode,
+  splitMonorepoTask,
+  taskProjectLabel,
+  type TaskGroupMode,
+} from "./lib/tasks";
 import { useProject } from "./lib/use-project";
 
 interface ProjectProps {
@@ -633,7 +642,8 @@ function taskDetail(task: MiseTask, cwd?: string) {
 export default function Command() {
   const { project, setProject, cwd, projects } = useProject();
   const [showHidden, setShowHidden] = useCachedState("mise.tasks.showHidden", false);
-  const [grouped, setGrouped] = useCachedState("mise.tasks.grouped", true);
+  // older versions cached a boolean here: true grouped by source file, false was a flat list
+  const [storedMode, setStoredMode] = useCachedState<string | boolean>("mise.tasks.grouped", "source");
   const [showDetail, setShowDetail] = useCachedState("mise.tasks.showDetail", false);
 
   const {
@@ -642,16 +652,30 @@ export default function Command() {
     error,
     revalidate,
   } = useCachedPromise(
-    async (dir: string | undefined, hidden: boolean) => ({ dir, tasks: await listTasks(dir, hidden) }),
+    async (dir: string | undefined, hidden: boolean) => {
+      // `--all` lists the tasks of every monorepo project and is the same as the plain listing elsewhere, so one
+      // call tells whether this is a monorepo: only there are task names prefixed `//`
+      const tasks = await listTasks(dir, hidden, dir !== undefined);
+      return { dir, monorepo: tasks.some((t) => t.name.startsWith("//")), tasks };
+    },
     [cwd, showHidden],
     { keepPreviousData: true, failureToastOptions: { title: "Could Not Load Tasks" } },
   );
   // keepPreviousData holds the last project's tasks while the new one loads; never run those here
   const tasks = loaded && loaded.dir === cwd ? loaded.tasks : undefined;
+  const monorepo = loaded && loaded.dir === cwd ? loaded.monorepo : false;
+  // grouping by project only makes sense where tasks have projects
+  const stored = normalizeGroupMode(storedMode);
+  const mode: TaskGroupMode = stored === "project" && !monorepo ? "source" : stored;
 
   const sections = new Map<string, MiseTask[]>();
   for (const task of tasks ?? []) {
-    const key = grouped ? sourceLabel(task.file ?? task.source, cwd) : "";
+    const key =
+      mode === "project"
+        ? taskProjectLabel(task.name)
+        : mode === "source"
+          ? sourceLabel(task.file ?? task.source, cwd)
+          : "";
     sections.set(key, [...(sections.get(key) ?? []), task]);
   }
   // group by the config file; file tasks live in their own script, so group those by directory
@@ -666,15 +690,49 @@ export default function Command() {
     />
   );
 
+  const gitActions =
+    cwd !== undefined ? (
+      <>
+        <Action.Push
+          title="Run Affected Tasks"
+          icon={Icon.CodeBlock}
+          target={
+            <AffectedTasksView
+              project={project}
+              cwd={cwd}
+              taskNames={localTaskNames((tasks ?? []).map((t) => t.name))}
+            />
+          }
+        />
+        <Action.Push
+          title="Validate Tasks"
+          icon={Icon.CheckList}
+          target={<TaskValidationView project={project} cwd={cwd} monorepo={monorepo} />}
+        />
+      </>
+    ) : null;
+
   const listActions = (
     <>
       {createAction}
       <Action.Push title="Show All Dependencies" icon={Icon.Network} target={<DependenciesView cwd={cwd} />} />
-      <Action
-        title={grouped ? "Show Flat List" : "Group by Source File"}
-        icon={Icon.List}
-        onAction={() => setGrouped(!grouped)}
-      />
+      {gitActions}
+      {monorepo ? (
+        <Action.Push
+          title="Show Monorepo Project Graph"
+          icon={Icon.Network}
+          target={<CommandOutput title="Monorepo Project Graph" args={["tasks", "graph"]} cwd={cwd} />}
+        />
+      ) : null}
+      {mode !== "source" ? (
+        <Action title="Group by Source File" icon={Icon.Document} onAction={() => setStoredMode("source")} />
+      ) : null}
+      {monorepo && mode !== "project" ? (
+        <Action title="Group by Project" icon={Icon.Folder} onAction={() => setStoredMode("project")} />
+      ) : null}
+      {mode !== "flat" ? (
+        <Action title="Show Flat List" icon={Icon.List} onAction={() => setStoredMode("flat")} />
+      ) : null}
       <Action
         title={showHidden ? "Hide Hidden Tasks" : "Show Hidden Tasks"}
         icon={showHidden ? Icon.EyeDisabled : Icon.Eye}
@@ -716,6 +774,7 @@ export default function Command() {
             // an empty list has no rows, so their actions have to be offered here
             <>
               {createAction}
+              {gitActions}
               <Action
                 title={showHidden ? "Hide Hidden Tasks" : "Show Hidden Tasks"}
                 icon={showHidden ? Icon.EyeDisabled : Icon.Eye}
@@ -742,12 +801,16 @@ export default function Command() {
             return (
               <List.Item
                 key={`${task.source}:${task.name}`}
-                title={task.name}
+                title={(mode === "project" && splitMonorepoTask(task.name)?.task) || task.name}
                 subtitle={showDetail ? undefined : task.description}
                 icon={task.file ? Icon.Terminal : Icon.Document}
-                keywords={[...task.aliases, ...(task.tags ?? []), task.description, sourceLabel(file, cwd)].filter(
-                  Boolean,
-                )}
+                keywords={[
+                  task.name,
+                  ...task.aliases,
+                  ...(task.tags ?? []),
+                  task.description,
+                  sourceLabel(file, cwd),
+                ].filter(Boolean)}
                 accessories={accessories}
                 detail={showDetail ? taskDetail(task, cwd) : undefined}
                 actions={
