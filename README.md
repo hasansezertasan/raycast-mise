@@ -50,3 +50,7 @@ Daemons are an experimental mise feature. The extension turns experimental featu
 ## Privacy
 
 Environment variable values can contain secrets, so they are hidden by default. To show them without revealing each one, turn on **Show values by default** in the extension preferences. The extension stores only the list of projects you added, your current project choice and the view options of **Run Task** (hidden tasks, grouping, details), on your machine.
+
+## Credits
+
+The icon uses the [mise](https://github.com/jdx/mise) logo by Jeff Dickey, under the MIT License.
