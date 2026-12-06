@@ -1,0 +1,329 @@
+import { readFile } from "node:fs/promises";
+import { expandHome, listConfigFiles, runMiseJson } from "./mise";
+
+/** Where an entry is declared: the TOML table and the key inside it, e.g. `[bootstrap.packages]` and `"brew:jq"`. */
+export interface BootstrapDefinition {
+  tablePath: string[];
+  key: string;
+}
+
+export interface BootstrapEntry {
+  id: string;
+  label: string;
+  /** current state in a few words, e.g. the installed version */
+  detail?: string;
+  /** one line per fact, shown in the entry's detail */
+  facts: string[];
+  /** the state mise reports, e.g. `installed`, `missing`, `differs`, `create` */
+  state: string;
+  definition: BootstrapDefinition;
+  /** the config file mise says declares it, when it says */
+  config?: string;
+}
+
+export interface BootstrapSection {
+  label: string;
+  entries: BootstrapEntry[];
+}
+
+/** States that mean "already as the config wants it". */
+const OK_STATES = new Set([
+  "installed",
+  "applied",
+  "set",
+  "ok",
+  "cloned",
+  "loaded",
+  "active",
+  "linked",
+  "enabled",
+  "running",
+  "up-to-date",
+  "up_to_date",
+  "unchanged",
+  "available",
+]);
+
+/** States that need no action, and none is possible (wrong OS, nothing to inspect). */
+const NEUTRAL_STATES = new Set(["skipped", "unavailable", "unsupported", "unknown"]);
+
+export type BootstrapStateKind = "ok" | "neutral" | "pending";
+
+export function stateKind(state: string): BootstrapStateKind {
+  if (OK_STATES.has(state)) return "ok";
+  if (NEUTRAL_STATES.has(state)) return "neutral";
+  return "pending";
+}
+
+// ---- the shapes of `mise bootstrap status --json` this view reads; every section may be missing ----
+
+interface Resource {
+  id: { kind: string; name: string };
+  current: string;
+  desired: string;
+  action: string;
+  origin?: { config?: string } | null;
+}
+
+interface BootstrapStatus {
+  secrets?: { name: string; env: string; state: string; description?: string }[];
+  accounts?: Resource[];
+  packages?: Record<
+    string,
+    {
+      available?: boolean;
+      packages: { package: string; requested_version: string; installed_version?: string | null; state: string }[];
+    }
+  >;
+  files?: Resource[];
+  services?: Resource[];
+  firewall?: Resource[];
+  compose?: Resource[];
+  repos?: {
+    path_raw: string;
+    path: string;
+    url: string;
+    ref?: string | null;
+    current_ref?: string | null;
+    state: string;
+    reason?: string;
+  }[];
+  dotfiles?: {
+    files?: { target: string; source: string; mode: string; state: string }[];
+    edits?: { target: string; source: string; mode: string; state: string }[];
+  };
+  mise_shell_activate?: { target: string; shell: string; path: string; mode: string; state: string }[];
+  macos_defaults?: {
+    available?: boolean;
+    entries?: { domain: string; key: string; value: unknown; current: string | null; state: string }[];
+  };
+  launchd?: { available?: boolean; agents?: { name: string; label: string; path: string; state: string }[] };
+  systemd?: { available?: boolean; units?: { name: string; unit: string; state: string }[] };
+  login_shell?: { available: boolean; shell: string; current: string | null; user: string; state: string } | null;
+  tools?: { tool: string; requested_version: string; resolved_version: string; state: string }[];
+}
+
+/** The table each declarative resource kind is declared in. */
+const RESOURCE_TABLES: Record<string, string[]> = {
+  user: ["bootstrap", "users"],
+  group: ["bootstrap", "groups"],
+  package: ["bootstrap", "packages"],
+  file: ["bootstrap", "files"],
+  directory: ["bootstrap", "directories"],
+  service: ["bootstrap", "services"],
+  firewall: ["bootstrap", "linux"],
+  "firewall-rule": ["bootstrap", "linux", "firewall"],
+  compose: ["bootstrap", "compose"],
+};
+
+function resourceEntries(resources: Resource[] | undefined): BootstrapEntry[] {
+  return (resources ?? []).map((r) => {
+    const state = r.action === "noop" ? "unchanged" : r.action;
+    return {
+      id: `${r.id.kind}:${r.id.name}`,
+      label: r.id.name,
+      detail: r.current,
+      facts: [`Kind: ${r.id.kind}`, `Current: ${r.current}`, `Desired: ${r.desired}`],
+      state,
+      definition: {
+        tablePath: RESOURCE_TABLES[r.id.kind] ?? ["bootstrap"],
+        key: r.id.kind === "firewall" ? "firewall" : r.id.name,
+      },
+      config: r.origin?.config,
+    };
+  });
+}
+
+/** Turns mise's status report into sections of entries, in the order `mise bootstrap` applies them. */
+export function bootstrapSections(status: BootstrapStatus): BootstrapSection[] {
+  const sections: BootstrapSection[] = [];
+  const add = (label: string, entries: BootstrapEntry[]) => {
+    if (entries.length > 0) sections.push({ label, entries });
+  };
+
+  add(
+    "Secrets",
+    (status.secrets ?? []).map((s) => ({
+      id: `secret:${s.name}`,
+      label: s.name,
+      detail: s.env,
+      facts: [`Environment variable: ${s.env}`, ...(s.description ? [s.description] : [])],
+      state: s.state,
+      definition: { tablePath: ["bootstrap", "secrets"], key: s.name },
+    })),
+  );
+  add("Accounts", resourceEntries(status.accounts));
+  add(
+    "Packages",
+    Object.entries(status.packages ?? {}).flatMap(([manager, info]) =>
+      info.packages.map((p) => ({
+        id: `package:${manager}:${p.package}`,
+        label: `${manager}:${p.package}`,
+        detail: p.installed_version || p.requested_version,
+        facts: [`Requested: ${p.requested_version}`, `Installed: ${p.installed_version || "-"}`],
+        state: info.available === false ? "unavailable" : p.state,
+        definition: { tablePath: ["bootstrap", "packages"], key: `${manager}:${p.package}` },
+      })),
+    ),
+  );
+  add("Files", resourceEntries(status.files));
+  add("Services", resourceEntries(status.services));
+  add("Firewall", resourceEntries(status.firewall));
+  add("Compose", resourceEntries(status.compose));
+  add(
+    "Repos",
+    (status.repos ?? []).map((r) => ({
+      id: `repo:${r.path_raw}`,
+      label: r.path_raw,
+      detail: r.ref ?? r.current_ref ?? undefined,
+      facts: [
+        `URL: ${r.url}`,
+        `Path: ${r.path}`,
+        `Ref: ${r.ref ?? "-"}`,
+        `Current ref: ${r.current_ref ?? "-"}`,
+        ...(r.reason ? [`Reason: ${r.reason}`] : []),
+      ],
+      state: r.state,
+      definition: { tablePath: ["bootstrap", "repos"], key: r.path_raw },
+    })),
+  );
+  add(
+    "Dotfiles",
+    [...(status.dotfiles?.files ?? []), ...(status.dotfiles?.edits ?? [])].map((d) => ({
+      id: `dotfile:${d.target}`,
+      label: d.target,
+      detail: d.mode,
+      facts: [`Source: ${d.source}`, `Mode: ${d.mode}`],
+      state: d.state,
+      definition: { tablePath: ["dotfiles"], key: d.target },
+    })),
+  );
+  add(
+    "Shell Activation",
+    (status.mise_shell_activate ?? []).map((a) => ({
+      id: `shell:${a.target}`,
+      label: a.path,
+      detail: a.mode,
+      facts: [`Shell: ${a.shell}`, `Mode: ${a.mode}`],
+      state: a.state,
+      definition: { tablePath: ["bootstrap", "mise_shell_activate"], key: a.target },
+    })),
+  );
+  add(
+    "macOS Defaults",
+    (status.macos_defaults?.entries ?? []).map((e) => ({
+      id: `default:${e.domain}:${e.key}`,
+      label: `${e.domain} ${e.key}`,
+      detail: e.current ?? undefined,
+      facts: [`Wanted: ${JSON.stringify(e.value)}`, `Current: ${e.current ?? "-"}`],
+      state: status.macos_defaults?.available === false ? "unavailable" : e.state,
+      definition: { tablePath: ["bootstrap", "macos", "defaults", e.domain], key: e.key },
+    })),
+  );
+  add(
+    "Launchd Agents",
+    (status.launchd?.agents ?? []).map((a) => ({
+      id: `agent:${a.name}`,
+      label: a.name,
+      detail: a.label,
+      facts: [`Label: ${a.label}`, `Plist: ${a.path}`],
+      state: status.launchd?.available === false ? "unavailable" : a.state,
+      definition: { tablePath: ["bootstrap", "macos", "launchd", "agents"], key: a.name },
+    })),
+  );
+  add(
+    "Systemd Units",
+    (status.systemd?.units ?? []).map((u) => ({
+      id: `unit:${u.name}`,
+      label: u.name,
+      detail: u.unit,
+      facts: [`Unit: ${u.unit}`],
+      state: status.systemd?.available === false ? "unavailable" : u.state,
+      definition: { tablePath: ["bootstrap", "linux", "systemd", "units"], key: u.name },
+    })),
+  );
+  if (status.login_shell) {
+    const l = status.login_shell;
+    add("Login Shell", [
+      {
+        id: "login-shell",
+        label: l.shell,
+        detail: l.current ?? undefined,
+        facts: [`User: ${l.user}`, `Current: ${l.current ?? "-"}`],
+        state: l.available ? l.state : "unavailable",
+        definition: { tablePath: ["bootstrap", "user"], key: "login_shell" },
+      },
+    ]);
+  }
+  add(
+    "Tools",
+    (status.tools ?? []).map((t) => ({
+      id: `tool:${t.tool}`,
+      label: t.tool,
+      detail: t.resolved_version || t.requested_version,
+      facts: [`Requested: ${t.requested_version}`, `Resolved: ${t.resolved_version || "-"}`],
+      state: t.state,
+      definition: { tablePath: ["tools"], key: t.tool },
+    })),
+  );
+  return sections;
+}
+
+export async function getBootstrapStatus(cwd: string): Promise<BootstrapSection[]> {
+  return bootstrapSections(await runMiseJson<BootstrapStatus>(["bootstrap", "status"], { cwd }));
+}
+
+// ---------- locating an entry in a config file ----------
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The 1-based line where `definition` is written in `text`: inside its `[table]` when the file has one,
+ * else anywhere the key stands in key position (bare or quoted).
+ */
+export function findDefinitionLine(text: string, { tablePath, key }: BootstrapDefinition): number | undefined {
+  const lines = text.split("\n");
+  const keyPattern = new RegExp(
+    `^\\s*(?:"${escapeRegExp(key)}"|'${escapeRegExp(key)}'|${escapeRegExp(key)})\\s*(?:=|\\.)`,
+  );
+  const table = tablePath.join(".");
+  const header = lines.findIndex((l) => {
+    const name = l.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/)?.[1]?.replace(/\s+/g, "");
+    return name === table;
+  });
+  if (header >= 0) {
+    for (let i = header + 1; i < lines.length && !/^\s*\[/.test(lines[i]); i++) {
+      if (keyPattern.test(lines[i])) return i + 1;
+    }
+  }
+  // a dotted key (`bootstrap.packages."brew:jq" = ...`) or a table of its own (`[bootstrap.files."/x"]`)
+  const own = new RegExp(
+    `^\\s*\\[?\\s*${escapeRegExp(table)}\\.(?:"${escapeRegExp(key)}"|'${escapeRegExp(key)}'|${escapeRegExp(key)})\\b`,
+  );
+  const dotted = lines.findIndex((l) => own.test(l));
+  if (dotted >= 0) return dotted + 1;
+  const anywhere = lines.findIndex((l) => keyPattern.test(l) || l.includes(`"${key}"`));
+  return anywhere >= 0 ? anywhere + 1 : undefined;
+}
+
+export interface DefinitionLocation {
+  file: string;
+  /** 1-based; undefined when the file is known but the key was not found in it */
+  line?: number;
+}
+
+/** Finds the config file (and line) declaring an entry, trying the file mise names first. */
+export async function locateDefinition(entry: BootstrapEntry, cwd: string): Promise<DefinitionLocation | undefined> {
+  const files = [
+    ...(entry.config ? [entry.config] : []),
+    ...(await listConfigFiles(cwd)).map((f) => expandHome(f.path)).filter((p) => p.endsWith(".toml")),
+  ];
+  const fallback: DefinitionLocation | undefined = entry.config ? { file: entry.config } : undefined;
+  for (const file of new Set(files)) {
+    const text = await readFile(file, "utf8").catch(() => undefined);
+    if (text === undefined) continue;
+    const line = findDefinitionLine(text, entry.definition);
+    if (line !== undefined) return { file, line };
+  }
+  return fallback;
+}

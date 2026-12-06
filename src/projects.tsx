@@ -28,6 +28,8 @@ import {
 } from "./lib/projects";
 import { useProject } from "./lib/use-project";
 import { StreamedRun } from "./components/StreamedRun";
+import { ProjectChecks } from "./components/ProjectChecks";
+import { BootstrapActions, BootstrapStatus } from "./components/BootstrapStatus";
 
 function ProjectActions({ project }: { project: string }) {
   const cwd = projectCwd(project);
@@ -44,7 +46,7 @@ function ProjectActions({ project }: { project: string }) {
             <Action.Push
               title="Run Project Checks"
               icon={Icon.CheckCircle}
-              target={run("mise doctor project", ["doctor", "project"])}
+              target={<ProjectChecks project={project} cwd={cwd} />}
             />
             <Action.Push title="Format Config Files" icon={Icon.Text} target={run("mise fmt", ["fmt"])} />
             <Action.Push
@@ -61,48 +63,17 @@ function ProjectActions({ project }: { project: string }) {
           </>
         ) : null}
       </ActionPanel.Section>
-      <ActionPanel.Section title="Bootstrap">
-        <Action.Push
-          title="Show Bootstrap Plan"
-          icon={Icon.List}
-          target={run("mise bootstrap plan", ["bootstrap", "plan"])}
-        />
-        <Action.Push
-          title="Bootstrap Dry Run"
-          icon={Icon.Eye}
-          target={run("mise bootstrap --dry-run", ["bootstrap", "--dry-run"])}
-        />
-        <BootstrapAction project={project} />
-      </ActionPanel.Section>
+      {cwd ? (
+        <ActionPanel.Section title="Bootstrap Status">
+          <Action.Push
+            title="Show Bootstrap Status"
+            icon={Icon.CheckList}
+            target={<BootstrapStatus project={project} cwd={cwd} />}
+          />
+        </ActionPanel.Section>
+      ) : null}
+      <BootstrapActions project={project} cwd={cwd} />
     </>
-  );
-}
-
-function BootstrapAction({ project }: { project: string }) {
-  const { push } = useNavigation();
-  return (
-    <Action
-      title="Run Bootstrap"
-      icon={Icon.Hammer}
-      style={Action.Style.Destructive}
-      onAction={async () => {
-        const confirmed = await confirmAlert({
-          title: "Run mise bootstrap?",
-          message:
-            "Bootstrap applies everything your config declares under [bootstrap]: packages, files, services and more. Check the plan or a dry run first.",
-          primaryAction: { title: "Run Bootstrap", style: Alert.ActionStyle.Destructive },
-        });
-        if (!confirmed) return;
-        push(
-          <StreamedRun
-            title="mise bootstrap"
-            args={["bootstrap", "--yes"]}
-            cwd={projectCwd(project)}
-            project={project}
-          />,
-        );
-      }}
-    />
   );
 }
 
