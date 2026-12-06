@@ -662,17 +662,6 @@ export async function getProjectChecks(cwd: string): Promise<MiseDoctorReport> {
 
 // ---------- Monorepo, affected tasks and validation ----------
 
-export interface MiseGraphProject {
-  id: string;
-  /** relative to the monorepo root; "." for the root itself */
-  root: string;
-  dependencies: string[];
-}
-
-/** `mise tasks graph --json`; fails unless a config in scope sets `monorepo_root = true`. */
-export const getProjectGraph = (cwd?: string) =>
-  runMiseJson<{ projects: MiseGraphProject[] }>(["tasks", "graph"], { cwd });
-
 /** Why `mise run --affected` picked a project or a task. Other types may appear in newer mise versions. */
 export interface MiseAffectedReason {
   type: string;
@@ -703,10 +692,13 @@ export interface MiseAffected {
   tasks: MiseAffectedTask[];
 }
 
-/** Flags that select the affected projects, before the task names. */
+/**
+ * Flags that select the affected projects, before the task names. The base is joined to its flag, so a
+ * revision that starts with `-` is still read as a value.
+ */
 export function affectedFlags(base?: string): string[] {
   const trimmed = base?.trim();
-  return trimmed ? ["--affected", "--affected-base", trimmed] : ["--affected"];
+  return trimmed ? ["--affected", `--affected-base=${trimmed}`] : ["--affected"];
 }
 
 /** What `mise run --affected <task>` would run (`*` for every task). Nothing runs. */

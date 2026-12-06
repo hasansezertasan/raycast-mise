@@ -78,6 +78,8 @@ export function AffectedTasksView({
   const { data, error, isLoading, revalidate } = usePromise(
     (name: string, rev: string, dir: string | undefined) => listAffected(name, rev, dir),
     [task, base, cwd],
+    // the empty view explains the failure; the generic "Failed to fetch latest data" toast would repeat it
+    { onError: () => {} },
   );
   // never describe the previous selection while a new one loads
   const loaded = isLoading ? undefined : data;
@@ -114,6 +116,8 @@ export function AffectedTasksView({
   );
 
   const message = error?.message ?? "";
+  // mise names the revisions it compared: "git diff for <base>...<head> failed"
+  const failedBase = message.match(/git diff for (.+?)\.\.\.\S+ failed/i)?.[1];
   const gitProblem = /needs a Git repository/i.test(message)
     ? {
         title: "Not a Git Repository",
@@ -122,7 +126,7 @@ export function AffectedTasksView({
     : /git diff for/i.test(message)
       ? {
           title: "Could Not Compare Git Revisions",
-          description: `The base revision ${base || "HEAD~1"} does not exist, for example in a repository with one commit. Set another base revision, or HEAD for uncommitted changes only.`,
+          description: `The base revision ${failedBase ?? (base || "the default")} could not be compared. It may not exist, for example in a repository with one commit. Set another base revision, or HEAD for uncommitted changes only.`,
         }
       : undefined;
 
