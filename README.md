@@ -53,4 +53,4 @@ Environment variable values can contain secrets, so they are hidden by default. 
 
 ## Credits
 
-The icon uses the [mise](https://github.com/jdx/mise) logo by Jeff Dickey, under the MIT License.
+The icon uses the [mise](https://github.com/jdx/mise) logo by Jeff Dickey, under the MIT License. Its copyright and permission notice ship with the extension in `assets/mise-logo-LICENSE.txt`.
