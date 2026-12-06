@@ -438,26 +438,88 @@ const keyAlternatives = (keys: string[]) =>
   keys.map((k) => `"${escapeRegExp(k)}"|'${escapeRegExp(k)}'|${escapeRegExp(k)}`).join("|");
 
 /**
- * The 1-based line where `definition` is written in `text`: inside its `[table]`, as a dotted key
- * (`bootstrap.packages."brew:jq" = ...`) or as a table of its own (`[bootstrap.files."/x"]`).
+ * A TOML key path split into its segments, with quotes removed: `a."b.c".d` is `["a", "b.c", "d"]`.
+ * Undefined when the text is not a plain key path.
+ */
+export function parseKeyPath(text: string): string[] | undefined {
+  const out: string[] = [];
+  let i = 0;
+  const skipSpace = () => {
+    while (text[i] === " " || text[i] === "\t") i++;
+  };
+  for (;;) {
+    skipSpace();
+    const quote = text[i];
+    if (quote === '"' || quote === "'") {
+      let segment = "";
+      let j = i + 1;
+      for (; j < text.length && text[j] !== quote; j++) {
+        // a basic string can escape characters; a literal string ('…') cannot
+        if (quote === '"' && text[j] === "\\" && j + 1 < text.length) j++;
+        segment += text[j];
+      }
+      if (j >= text.length) return undefined;
+      out.push(segment);
+      i = j + 1;
+    } else {
+      const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(i))?.[0];
+      if (!bare) return undefined;
+      out.push(bare);
+      i += bare.length;
+    }
+    skipSpace();
+    if (i >= text.length) return out;
+    if (text[i] !== ".") return undefined;
+    i++;
+  }
+}
+
+/** The part of `line` before the first `=` outside quotes, or undefined without one. */
+function keyBeforeEquals(line: string): string | undefined {
+  let quote: string | undefined;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = undefined;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "=") return line.slice(0, i);
+    else if (c === "#") return undefined;
+  }
+  return undefined;
+}
+
+/** The table a header line opens (`[a."b"]` or `[[a.b]]`), or undefined for any other line. */
+function headerPath(line: string): string[] | undefined {
+  const match = /^\s*\[\[?(.*?)\]\]?\s*(?:#.*)?$/.exec(line);
+  return match ? parseKeyPath(match[1]) : undefined;
+}
+
+const startsWith = (path: string[], prefix: string[]) =>
+  path.length >= prefix.length && prefix.every((segment, i) => path[i] === segment);
+
+/**
+ * The 1-based line where `definition` is written in `text`: as a key inside its `[table]`, as a dotted key
+ * (`bootstrap.packages."brew:jq" = ...`) or as a table of its own (`[bootstrap.files."/x"]`). Table and key
+ * segments are compared after removing their quotes, so `[….defaults."com.apple.dock"]` matches the domain.
  */
 export function findDefinitionLine(text: string, { tablePath, key }: BootstrapDefinition): number | undefined {
+  const targets = keyVariants(key).map((k) => [...tablePath, k]);
+  const matches = (path: string[]) => targets.some((target) => startsWith(path, target));
+  let table: string[] = [];
   const lines = text.split("\n");
-  const alternatives = keyAlternatives(keyVariants(key));
-  const keyPattern = new RegExp(`^\\s*(?:${alternatives})\\s*(?:=|\\.)`);
-  const table = tablePath.join(".");
-  const header = lines.findIndex((l) => {
-    const name = l.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/)?.[1]?.replace(/\s+/g, "");
-    return name === table;
-  });
-  if (header >= 0) {
-    for (let i = header + 1; i < lines.length && !/^\s*\[/.test(lines[i]); i++) {
-      if (keyPattern.test(lines[i])) return i + 1;
+  for (let i = 0; i < lines.length; i++) {
+    const header = headerPath(lines[i]);
+    if (header) {
+      if (matches(header)) return i + 1;
+      table = header;
+      continue;
     }
+    const before = keyBeforeEquals(lines[i]);
+    const keyPath = before === undefined ? undefined : parseKeyPath(before);
+    if (keyPath && matches([...table, ...keyPath])) return i + 1;
   }
-  const own = new RegExp(`^\\s*\\[?\\s*${escapeRegExp(table)}\\.(?:${alternatives})(?=[\\s.\\]=]|$)`);
-  const dotted = lines.findIndex((l) => own.test(l));
-  return dotted >= 0 ? dotted + 1 : undefined;
+  return undefined;
 }
 
 /** A weaker match for when the exact table has no such key: the key in key position or quoted, outside comments. */
