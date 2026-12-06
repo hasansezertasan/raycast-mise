@@ -24,7 +24,6 @@ import { CreateTaskForm } from "./create-task";
 import { StateEmptyView } from "./lib/empty-view";
 import {
   EXPERIMENTAL_ENV,
-  getProjectGraph,
   getTaskDeps,
   getTaskInfo,
   listTasks,
@@ -654,17 +653,10 @@ export default function Command() {
     revalidate,
   } = useCachedPromise(
     async (dir: string | undefined, hidden: boolean) => {
-      //  only works under a monorepo root; there, list the tasks of every project
-      let monorepo = false;
-      if (dir !== undefined) {
-        try {
-          await getProjectGraph(dir);
-          monorepo = true;
-        } catch {
-          // not a monorepo (or mise cannot run here, which listing the tasks reports)
-        }
-      }
-      return { dir, monorepo, tasks: await listTasks(dir, hidden, monorepo) };
+      // `--all` lists the tasks of every monorepo project and is the same as the plain listing elsewhere, so one
+      // call tells whether this is a monorepo: only there are task names prefixed `//`
+      const tasks = await listTasks(dir, hidden, dir !== undefined);
+      return { dir, monorepo: tasks.some((t) => t.name.startsWith("//")), tasks };
     },
     [cwd, showHidden],
     { keepPreviousData: true, failureToastOptions: { title: "Could Not Load Tasks" } },
@@ -698,30 +690,33 @@ export default function Command() {
     />
   );
 
+  const gitActions =
+    cwd !== undefined ? (
+      <>
+        <Action.Push
+          title="Run Affected Tasks"
+          icon={Icon.CodeBlock}
+          target={
+            <AffectedTasksView
+              project={project}
+              cwd={cwd}
+              taskNames={localTaskNames((tasks ?? []).map((t) => t.name))}
+            />
+          }
+        />
+        <Action.Push
+          title="Validate Tasks"
+          icon={Icon.CheckList}
+          target={<TaskValidationView project={project} cwd={cwd} monorepo={monorepo} />}
+        />
+      </>
+    ) : null;
+
   const listActions = (
     <>
       {createAction}
       <Action.Push title="Show All Dependencies" icon={Icon.Network} target={<DependenciesView cwd={cwd} />} />
-      {cwd !== undefined ? (
-        <>
-          <Action.Push
-            title="Run Affected Tasks"
-            icon={Icon.CodeBlock}
-            target={
-              <AffectedTasksView
-                project={project}
-                cwd={cwd}
-                taskNames={localTaskNames((tasks ?? []).map((t) => t.name))}
-              />
-            }
-          />
-          <Action.Push
-            title="Validate Tasks"
-            icon={Icon.CheckList}
-            target={<TaskValidationView project={project} cwd={cwd} tasks={tasks ?? []} />}
-          />
-        </>
-      ) : null}
+      {gitActions}
       {monorepo ? (
         <Action.Push
           title="Show Monorepo Project Graph"
@@ -779,6 +774,7 @@ export default function Command() {
             // an empty list has no rows, so their actions have to be offered here
             <>
               {createAction}
+              {gitActions}
               <Action
                 title={showHidden ? "Hide Hidden Tasks" : "Show Hidden Tasks"}
                 icon={showHidden ? Icon.EyeDisabled : Icon.Eye}

@@ -1,6 +1,6 @@
 import { Action, ActionPanel, Color, Icon, Keyboard, List } from "@raycast/api";
 import { StateEmptyView } from "../lib/empty-view";
-import { validateTasks, type MiseTask, type MiseTaskIssue } from "../lib/mise";
+import { listTasks, validateTasks, type MiseTaskIssue } from "../lib/mise";
 import { projectLabel } from "../lib/projects";
 import { useProjectPromise } from "../lib/use-project";
 
@@ -13,17 +13,31 @@ function severityTag(severity: string) {
 export function TaskValidationView({
   project,
   cwd,
-  tasks,
+  monorepo,
 }: {
   project: string;
   cwd?: string;
-  /** the listed tasks, to open the definition of the one an issue is about */
-  tasks: MiseTask[];
+  /** a monorepo root lists the tasks of every project */
+  monorepo: boolean;
 }) {
-  const { data, error, isLoading, revalidate } = useProjectPromise(validateTasks, cwd);
+  const { data, error, isLoading, revalidate } = useProjectPromise(
+    async (dir) => ({
+      validation: await validateTasks(dir),
+      // hidden tasks are validated too, so look every task up to open the definition of the one an issue is about
+      tasks: await listTasks(dir, true, monorepo).catch(() => []),
+    }),
+    cwd,
+    // the empty view explains the failure; the generic "Failed to fetch latest data" toast would repeat it
+    { onError: () => {} },
+  );
+  const validation = data?.validation;
+  const tasks = data?.tasks ?? [];
+  const validated = validation?.tasks_validated ?? 0;
+  // mise validates the hierarchy of the folder it runs in: at a monorepo root, not the tasks of the other projects
+  const partial = tasks.length > validated;
 
   const byTask = new Map<string, MiseTaskIssue[]>();
-  for (const issue of data?.issues ?? []) byTask.set(issue.task, [...(byTask.get(issue.task) ?? []), issue]);
+  for (const issue of validation?.issues ?? []) byTask.set(issue.task, [...(byTask.get(issue.task) ?? []), issue]);
   // tasks with errors first
   const sections = [...byTask.entries()].sort(
     ([an, a], [bn, b]) =>
@@ -45,13 +59,31 @@ export function TaskValidationView({
       {!isLoading && error ? (
         <StateEmptyView error={error} emptyTitle="Could Not Validate Tasks" onReload={revalidate} />
       ) : null}
-      {!isLoading && !error && data && data.issues.length === 0 ? (
+      {!isLoading && !error && validation && validation.issues.length === 0 ? (
         <List.EmptyView
           icon={{ source: Icon.CheckCircle, tintColor: Color.Green }}
-          title={`All ${data.tasks_validated} ${data.tasks_validated === 1 ? "Task Is" : "Tasks Are"} Valid`}
-          description={`mise found no problems in the tasks of ${projectLabel(project)}.`}
+          title={
+            partial
+              ? `${validated} of ${tasks.length} Tasks Are Valid`
+              : `All ${validated} ${validated === 1 ? "Task Is" : "Tasks Are"} Valid`
+          }
+          description={
+            partial
+              ? `mise found no problems in the ${validated} tasks it validated, but ${projectLabel(project)} lists ${tasks.length}. mise checks only the tasks of the folder it runs in and its parents, not those of other monorepo projects.`
+              : `mise found no problems in the tasks of ${projectLabel(project)}.`
+          }
           actions={<ActionPanel>{reload}</ActionPanel>}
         />
+      ) : null}
+      {partial && validation && validation.issues.length > 0 ? (
+        <List.Section title="Validation Limit">
+          <List.Item
+            icon={Icon.Info}
+            title={`Validated ${validated} of ${tasks.length} Tasks`}
+            subtitle="mise checks only the tasks of the folder it runs in and its parents, not other monorepo projects"
+            actions={<ActionPanel>{reload}</ActionPanel>}
+          />
+        </List.Section>
       ) : null}
       {sections.map(([name, issues]) => {
         const task = tasks.find((t) => t.name === name);
