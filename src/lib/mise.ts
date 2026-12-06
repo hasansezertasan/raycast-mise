@@ -404,6 +404,11 @@ export interface MiseDaemon {
   run?: string;
   source?: string;
   root?: string;
+  /** folder pitchfork keeps the daemon's state in */
+  state_dir?: string | null;
+  /** folder holding a preset's data (databases and the like); null for plain commands */
+  data_dir?: string | null;
+  data_size_human?: string | null;
 }
 
 // ---------- Commands ----------
@@ -619,9 +624,37 @@ export const DAEMON_ENV = { ...EXPERIMENTAL_ENV, PITCHFORK_SUPERVISOR_AUTO_START
 
 export const listDaemons = (cwd: string) => runMiseJson<MiseDaemon[]>(["daemons", "ls"], { cwd, env: DAEMON_ENV });
 
-export async function daemonAction(action: "start" | "stop" | "restart", cwd: string, id?: string): Promise<void> {
+export async function daemonAction(
+  action: "start" | "stop" | "restart",
+  cwd: string,
+  target?: { id: string } | { group: string },
+): Promise<void> {
   // starting needs the supervisor, so let pitchfork start it
   const env = action === "stop" ? DAEMON_ENV : EXPERIMENTAL_ENV;
   // without a name mise picks only the default group; --all means every daemon of the project
-  await runMise(["daemons", action, ...(id ? [id] : ["--all"])], { cwd, env });
+  const selection = !target ? ["--all"] : "group" in target ? ["--group", target.group] : [target.id];
+  await runMise(["daemons", action, ...selection], { cwd, env });
+}
+
+export interface MiseDoctorCheck {
+  name: string;
+  description: string | null;
+  /** config file declaring the check */
+  source: string;
+  /** `blocked`: a check it `depends` on did not pass; `skipped`: it does not apply here */
+  status: "pass" | "fail" | "error" | "blocked" | "skipped";
+  message: string | null;
+  hint: string | null;
+}
+
+export interface MiseDoctorReport {
+  /** problems that kept checks from loading or running at all */
+  errors: string[];
+  checks: MiseDoctorCheck[];
+}
+
+/** `mise doctor project --json`; mise exits 1 when a check fails but still prints the report. */
+export async function getProjectChecks(cwd: string): Promise<MiseDoctorReport> {
+  const out = await runMise(["doctor", "project", "--json"], { cwd, tolerateFailure: true });
+  return JSON.parse(out) as MiseDoctorReport;
 }

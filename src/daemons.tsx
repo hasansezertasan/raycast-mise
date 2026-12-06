@@ -1,8 +1,22 @@
 import { Action, ActionPanel, Alert, Color, confirmAlert, Icon, Keyboard, List, showToast, Toast } from "@raycast/api";
 import { showFailureToast } from "@raycast/utils";
+import { useEffect } from "react";
 import { StreamedRun } from "./components/StreamedRun";
 import { ProjectDropdown } from "./components/ProjectDropdown";
 import { StateEmptyView } from "./lib/empty-view";
+import {
+  DaemonGroup,
+  daemonFolders,
+  daemonGroupAction,
+  getSupervisorInfo,
+  inGroup,
+  isFailedStatus,
+  listDaemonGroups,
+  resetDaemonData,
+  resettableDataDir,
+  setDaemonEnabled,
+  SupervisorInfo,
+} from "./lib/daemons";
 import { DAEMON_ENV, daemonAction, listDaemons, MiseDaemon } from "./lib/mise";
 import { tildify } from "./lib/projects";
 import { useProject, useProjectPromise } from "./lib/use-project";
@@ -28,24 +42,148 @@ function isRunning(status: string) {
   return /running|up|ready|start/i.test(status);
 }
 
+interface LoadedDaemons {
+  daemons: MiseDaemon[];
+  groups: DaemonGroup[];
+  /** why the groups could not be read; the daemons are still listed */
+  groupsError: string | undefined;
+  supervisor: SupervisorInfo | undefined;
+}
+
+async function loadDaemons(cwd: string | undefined): Promise<LoadedDaemons> {
+  if (!cwd) return { daemons: [], groups: [], groupsError: undefined, supervisor: undefined };
+  const daemons = await listDaemons(cwd);
+  const [groups, supervisor] = await Promise.all([
+    listDaemonGroups(cwd).then(
+      (groups) => ({ groups, groupsError: undefined as string | undefined }),
+      (error: Error) => ({ groups: [] as DaemonGroup[], groupsError: error.message as string | undefined }),
+    ),
+    getSupervisorInfo(cwd),
+  ]);
+  return { daemons, ...groups, supervisor };
+}
+
+type GroupAction = "start" | "stop" | "restart";
+
+/** The groups of a project with the daemons they list, and actions on the whole group. */
+function DaemonGroups({
+  groups,
+  daemons,
+  error,
+  act,
+}: {
+  groups: DaemonGroup[];
+  daemons: MiseDaemon[];
+  error?: string;
+  act: (action: GroupAction, group: string) => Promise<void>;
+}) {
+  return (
+    <List navigationTitle="Daemon Groups" searchBarPlaceholder="Filter groups…">
+      <List.EmptyView
+        icon={error ? Icon.Warning : Icon.Layers}
+        title={error ? "Could Not Read Daemon Groups" : "No Daemon Groups"}
+        description={error ?? "Declare groups under [daemon_groups] in mise.toml."}
+      />
+      {groups.map((group) => {
+        const members = daemons.filter((d) => inGroup(group, d));
+        const unknown = group.members.filter((m) => !daemons.some((d) => d.name === m || d.id === m));
+        return (
+          <List.Item
+            key={group.name}
+            icon={Icon.Layers}
+            title={group.name}
+            subtitle={group.members.join(", ")}
+            accessories={[
+              ...(unknown.length
+                ? [{ icon: Icon.Warning, tooltip: `Not a daemon of this project: ${unknown.join(", ")}` }]
+                : []),
+              { text: `${members.length} found`, tooltip: "Daemons of this project the group lists" },
+            ]}
+            actions={
+              <ActionPanel>
+                <Action title="Start Group" icon={Icon.Play} onAction={() => act("start", group.name)} />
+                <Action title="Restart Group" icon={Icon.RotateClockwise} onAction={() => act("restart", group.name)} />
+                <Action
+                  title="Stop Group"
+                  icon={Icon.Stop}
+                  style={Action.Style.Destructive}
+                  onAction={() => act("stop", group.name)}
+                />
+              </ActionPanel>
+            }
+          />
+        );
+      })}
+    </List>
+  );
+}
+
 export default function Command() {
   const { project, setProject, cwd, projects } = useProject();
-  const { isLoading, data, error, revalidate } = useProjectPromise(
-    async (dir: string | undefined) => (dir ? listDaemons(dir) : []),
-    cwd,
-  );
+  const { isLoading, data: loaded, error, revalidate } = useProjectPromise(loadDaemons, cwd);
+  const data = loaded?.daemons;
+  const groups = loaded?.groups ?? [];
+  const supervisor = loaded?.supervisor;
 
-  async function act(action: DaemonAction, daemon?: MiseDaemon) {
+  useEffect(() => {
+    if (loaded?.groupsError) {
+      showToast({ style: Toast.Style.Failure, title: "Could not read daemon groups", message: loaded.groupsError });
+    }
+  }, [loaded?.groupsError]);
+
+  async function act(action: DaemonAction, daemon?: MiseDaemon, group?: string) {
     if (!cwd) return;
-    const label = daemon ? daemon.name : "all daemons";
+    const label = group ? `group ${group}` : daemon ? daemon.name : "all daemons";
     const toast = await showToast({ style: Toast.Style.Animated, title: `${PRESENT[action]} ${label}…` });
     try {
-      await daemonAction(action, cwd, daemon?.id);
+      if (group) await daemonGroupAction(action, cwd, group);
+      else await daemonAction(action, cwd, daemon ? { id: daemon.id } : undefined);
       toast.style = Toast.Style.Success;
       toast.title = `${PAST[action]} ${label}`;
     } catch (e) {
       toast.hide();
       await showFailureToast(e, { title: `Could not ${action} ${label}` });
+    }
+    revalidate();
+  }
+
+  async function toggleEnabled(daemon: MiseDaemon, enabled: boolean) {
+    if (!cwd) return;
+    try {
+      await setDaemonEnabled(cwd, daemon.id, enabled);
+      await showToast({ style: Toast.Style.Success, title: `${enabled ? "Enabled" : "Disabled"} ${daemon.name}` });
+    } catch (e) {
+      await showFailureToast(e, { title: `Could not ${enabled ? "enable" : "disable"} ${daemon.name}` });
+    }
+    revalidate();
+  }
+
+  async function resetData(daemon: MiseDaemon) {
+    if (!cwd) return;
+    const dataDir = await resettableDataDir(daemon);
+    if (!dataDir) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: `Cannot reset ${daemon.name}`,
+        message: "It has no data folder that is safe to delete.",
+      });
+      return;
+    }
+    const size = daemon.data_size_human ? ` (${daemon.data_size_human})` : "";
+    const confirmed = await confirmAlert({
+      title: `Reset the data of ${daemon.name}?`,
+      message: `This stops ${daemon.name}, deletes ${tildify(dataDir)}${size} and starts it again with fresh data. It cannot be undone.`,
+      primaryAction: { title: "Reset Data", style: Alert.ActionStyle.Destructive },
+    });
+    if (!confirmed) return;
+    const toast = await showToast({ style: Toast.Style.Animated, title: `Resetting ${daemon.name}…` });
+    try {
+      await resetDaemonData(daemon, cwd);
+      toast.style = Toast.Style.Success;
+      toast.title = `Reset the data of ${daemon.name}`;
+    } catch (e) {
+      toast.hide();
+      await showFailureToast(e, { title: `Could not reset ${daemon.name}` });
     }
     revalidate();
   }
@@ -61,6 +199,18 @@ export default function Command() {
 
   const allActions = cwd ? (
     <ActionPanel.Section title="All Daemons">
+      <Action.Push
+        title="Show Daemon Groups"
+        icon={Icon.Layers}
+        target={
+          <DaemonGroups
+            groups={groups}
+            daemons={data ?? []}
+            error={loaded?.groupsError}
+            act={(action, group) => act(action, undefined, group)}
+          />
+        }
+      />
       <Action title="Start All Daemons" icon={Icon.Play} onAction={() => act("start")} />
       <Action title="Restart All Daemons" icon={Icon.RotateClockwise} onAction={() => act("restart")} />
       <Action
@@ -109,6 +259,14 @@ export default function Command() {
       {emptyView()}
       {data?.map((daemon) => {
         const running = isRunning(daemon.status);
+        const reported = supervisor?.daemons.get(daemon.id);
+        const disabled = reported?.disabled === true;
+        const failure =
+          daemon.error ??
+          reported?.error ??
+          (isFailedStatus(daemon.status) ? `The daemon ended with status ${daemon.status}.` : undefined);
+        const memberOf = groups.filter((g) => inGroup(g, daemon));
+        const folders = daemonFolders(daemon);
         return (
           <List.Item
             key={daemon.id}
@@ -117,7 +275,13 @@ export default function Command() {
             subtitle={daemon.preset ?? daemon.run}
             accessories={[
               ...(daemon.port ? [{ text: `:${daemon.port}`, tooltip: "Port" }] : []),
-              ...(daemon.error ? [{ icon: Icon.Warning, tooltip: daemon.error }] : []),
+              ...(memberOf.length
+                ? [{ icon: Icon.Layers, text: memberOf.map((g) => g.name).join(", "), tooltip: "Groups" }]
+                : []),
+              ...(disabled
+                ? [{ tag: { value: "Disabled", color: Color.Orange }, tooltip: "pitchfork does not start it" }]
+                : []),
+              ...(failure ? [{ icon: { source: Icon.Warning, tintColor: Color.Red }, tooltip: failure }] : []),
               statusTag(daemon.status),
             ]}
             actions={
@@ -153,12 +317,39 @@ export default function Command() {
                       />
                     }
                   />
+                  {supervisor?.up ? (
+                    <Action
+                      title={disabled ? "Enable Daemon" : "Disable Daemon"}
+                      icon={disabled ? Icon.CheckCircle : Icon.XMarkCircle}
+                      onAction={() => toggleEnabled(daemon, disabled)}
+                    />
+                  ) : null}
+                  {memberOf.map((g) => (
+                    <Action
+                      key={g.name}
+                      title={`Restart Group ${g.name}`}
+                      icon={Icon.Layers}
+                      onAction={() => act("restart", undefined, g.name)}
+                    />
+                  ))}
                   {daemon.url ? <Action.OpenInBrowser url={daemon.url} /> : null}
                   {daemon.url ? (
                     <Action.CopyToClipboard
                       title="Copy URL"
                       content={daemon.url}
                       shortcut={Keyboard.Shortcut.Common.CopyName}
+                    />
+                  ) : null}
+                  {folders.data ? <Action.ShowInFinder title="Reveal Daemon Data" path={folders.data} /> : null}
+                  {folders.state ? (
+                    <Action.ShowInFinder title="Reveal Daemon State Folder" path={folders.state} />
+                  ) : null}
+                  {daemon.data_dir ? (
+                    <Action
+                      title="Reset Daemon Data"
+                      icon={Icon.Trash}
+                      style={Action.Style.Destructive}
+                      onAction={() => resetData(daemon)}
                     />
                   ) : null}
                   {daemon.source ? <Action.Open title="Open Daemon Definition" target={daemon.source} /> : null}
@@ -181,6 +372,9 @@ export default function Command() {
                       />
                     }
                   />
+                  {supervisor?.webUi ? (
+                    <Action.OpenInBrowser title="Open Pitchfork Web UI" url={supervisor.webUi} icon={Icon.Globe} />
+                  ) : null}
                   {reload}
                 </ActionPanel.Section>
               </ActionPanel>

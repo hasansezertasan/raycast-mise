@@ -12,6 +12,7 @@ import {
   MiseUpdate,
   runMise,
 } from "./lib/mise";
+import { getSupervisorInfo, isFailedStatus } from "./lib/daemons";
 import { projectCwd, projectLabel } from "./lib/projects";
 import { useProject, useProjectPromise } from "./lib/use-project";
 
@@ -21,6 +22,8 @@ interface Status {
   /** `mise outdated` failed (it needs the network), so `outdated` is empty without meaning "up to date" */
   outdatedFailed: boolean;
   daemons: MiseDaemon[];
+  /** why each failed daemon (by id) failed, as far as mise or pitchfork says */
+  daemonErrors: Map<string, string>;
   update?: MiseUpdate;
 }
 
@@ -40,7 +43,16 @@ async function loadStatus(cwd: string | undefined): Promise<Status> {
     cwd ? listDaemons(cwd).catch(() => [] as MiseDaemon[]) : Promise.resolve([] as MiseDaemon[]),
     checkMiseUpdate().catch(() => undefined),
   ]);
-  return { missing, outdated: outdated ?? [], outdatedFailed: outdated === undefined, daemons, update };
+  const daemonErrors = new Map<string, string>();
+  const failed = daemons.filter((d) => isFailedStatus(d.status));
+  if (cwd && failed.length > 0) {
+    // mise rarely names the error; pitchfork keeps the exit code of a daemon that crashed
+    const supervisor = await getSupervisorInfo(cwd).catch(() => undefined);
+    for (const d of failed) {
+      daemonErrors.set(d.id, d.error ?? supervisor?.daemons.get(d.id)?.error ?? `Ended with status ${d.status}`);
+    }
+  }
+  return { missing, outdated: outdated ?? [], outdatedFailed: outdated === undefined, daemons, daemonErrors, update };
 }
 
 async function openCommand(name: string) {
@@ -60,7 +72,8 @@ export default function Command() {
   const [activeCommands, setActiveCommands] = useState(0);
   const isBusy = activeCommands > 0;
 
-  const problems = (data?.missing.length ?? 0) + (error ? 1 : 0);
+  const failedDaemons = data?.daemons.filter((d) => isFailedStatus(d.status)) ?? [];
+  const problems = (data?.missing.length ?? 0) + failedDaemons.length + (error ? 1 : 0);
   const running = data?.daemons.filter((d) => /running|up|ready/i.test(d.status)).length ?? 0;
 
   async function runInBackground(args: string[], progress: string, done: string, failed: string, inCwd?: string) {
@@ -108,6 +121,20 @@ export default function Command() {
       {error ? (
         <MenuBarExtra.Section title="Error">
           <MenuBarExtra.Item title={error.message.split("\n")[0].slice(0, 80)} icon={Icon.Warning} />
+        </MenuBarExtra.Section>
+      ) : null}
+
+      {failedDaemons.length > 0 ? (
+        <MenuBarExtra.Section title={`Failed Daemons (${failedDaemons.length})`}>
+          {failedDaemons.map((d) => (
+            <MenuBarExtra.Item
+              key={d.id}
+              title={d.name}
+              subtitle={(data?.daemonErrors.get(d.id) ?? d.status).split("\n")[0].slice(0, 60)}
+              icon={{ source: Icon.XMarkCircleFilled, tintColor: Color.Red }}
+              onAction={() => openCommand("daemons")}
+            />
+          ))}
         </MenuBarExtra.Section>
       ) : null}
 
@@ -174,7 +201,11 @@ export default function Command() {
               subtitle={d.status}
               icon={{
                 source: Icon.CircleFilled,
-                tintColor: /running|up|ready/i.test(d.status) ? Color.Green : Color.SecondaryText,
+                tintColor: /running|up|ready/i.test(d.status)
+                  ? Color.Green
+                  : isFailedStatus(d.status)
+                    ? Color.Red
+                    : Color.SecondaryText,
               }}
               onAction={() => (d.url ? open(d.url) : openCommand("daemons"))}
             />
