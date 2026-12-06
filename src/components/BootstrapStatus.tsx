@@ -19,9 +19,20 @@ import { projectLabel, tildify } from "../lib/projects";
 import { StreamedRun } from "./StreamedRun";
 
 /** The plan, dry run and apply actions; apply asks first. Shared by the project list and the status view. */
-export function BootstrapActions({ project, cwd }: { project: string; cwd?: string }) {
+export function BootstrapActions({
+  project,
+  cwd,
+  onApplied,
+}: {
+  project: string;
+  cwd?: string;
+  /** called when Run Bootstrap finished successfully, so a status list can reload */
+  onApplied?: () => void;
+}) {
   const { push } = useNavigation();
-  const run = (title: string, args: string[]) => <StreamedRun title={title} args={args} cwd={cwd} project={project} />;
+  const run = (title: string, args: string[], onSuccess?: () => void) => (
+    <StreamedRun title={title} args={args} cwd={cwd} project={project} onSuccess={onSuccess} />
+  );
   return (
     <ActionPanel.Section title="Bootstrap">
       <Action.Push
@@ -45,7 +56,7 @@ export function BootstrapActions({ project, cwd }: { project: string; cwd?: stri
               "Bootstrap applies everything your config declares under [bootstrap]: packages, files, services and more. Check the plan or a dry run first.",
             primaryAction: { title: "Run Bootstrap", style: Alert.ActionStyle.Destructive },
           });
-          if (confirmed) push(run("mise bootstrap", ["bootstrap", "--yes"]));
+          if (confirmed) push(run("mise bootstrap", ["bootstrap", "--yes"], onApplied));
         }}
       />
     </ActionPanel.Section>
@@ -125,7 +136,7 @@ export function BootstrapStatus({ project, cwd }: { project: string; cwd: string
                     <ActionPanel>
                       <OpenDefinition entry={entry} cwd={cwd} />
                       <Action.CopyToClipboard title="Copy Entry Name" content={entry.label} />
-                      <BootstrapActions project={project} cwd={cwd} />
+                      <BootstrapActions project={project} cwd={cwd} onApplied={revalidate} />
                       <ActionPanel.Section>
                         <Action
                           title="Reload"
