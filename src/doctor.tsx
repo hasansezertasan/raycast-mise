@@ -1,5 +1,6 @@
 import { Action, ActionPanel, Detail, Icon, Keyboard } from "@raycast/api";
 import { showFailureToast, usePromise } from "@raycast/utils";
+import { ProjectChecks } from "./components/ProjectChecks";
 import { StreamedRun } from "./components/StreamedRun";
 import { checkMiseUpdate, getDoctor, MISE_CHANGELOG_URL, MISE_UPDATE_DOCS_URL } from "./lib/mise";
 import { GLOBAL_PROJECT, projectLabel } from "./lib/projects";
@@ -57,7 +58,11 @@ export default function Command() {
             title="Run Project Checks"
             icon={Icon.CheckCircle}
             target={
-              <StreamedRun title="mise doctor project" args={["doctor", "project"]} cwd={cwd} project={project} />
+              cwd ? (
+                <ProjectChecks project={project} cwd={cwd} />
+              ) : (
+                <StreamedRun title="mise doctor project" args={["doctor", "project"]} cwd={cwd} project={project} />
+              )
             }
           />
           <Action.Push
