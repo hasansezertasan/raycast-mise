@@ -119,3 +119,40 @@ async function createFileTask(task: NewTask): Promise<CreatedTask> {
 export function createTask(task: NewTask): Promise<CreatedTask> {
   return task.kind === "file" ? createFileTask(task) : createTomlTask(task);
 }
+
+// ---------- Monorepo task names and grouping ----------
+
+export type TaskGroupMode = "source" | "project" | "flat";
+
+/**
+ * The cached value of `mise.tasks.grouped` used to be a boolean: true grouped by source file, false was flat.
+ * Anything else falls back to the source-file grouping.
+ */
+export function normalizeGroupMode(stored: unknown): TaskGroupMode {
+  if (stored === "source" || stored === "project" || stored === "flat") return stored;
+  return stored === false ? "flat" : "source";
+}
+
+/** `//services/api:build` is the task `build` of the project `//services/api`; `//:build` belongs to the root. */
+export function splitMonorepoTask(name: string): { project: string; task: string } | undefined {
+  if (!name.startsWith("//")) return undefined;
+  const colon = name.indexOf(":");
+  if (colon === -1) return undefined;
+  return { project: name.slice(0, colon), task: name.slice(colon + 1) };
+}
+
+export const ROOT_PROJECT_LABEL = "// (monorepo root)";
+
+/** The section title of a task when grouping by project. */
+export function taskProjectLabel(name: string): string {
+  const parts = splitMonorepoTask(name);
+  if (!parts) return "Other";
+  return parts.project === "//" ? ROOT_PROJECT_LABEL : parts.project;
+}
+
+/** The distinct task names without their project, e.g. `build` for `//a:build` and `//b:build`. */
+export function localTaskNames(names: string[]): string[] {
+  const out = new Set<string>();
+  for (const name of names) out.add(splitMonorepoTask(name)?.task ?? name);
+  return [...out].sort((a, b) => a.localeCompare(b));
+}
