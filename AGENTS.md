@@ -25,6 +25,7 @@ Use `npm` (not `bun`) — the lockfile is `package-lock.json` and Raycast's CLI 
 - **Long-running commands** (install, use, run, watch, bootstrap, logs) are pushed as `src/components/StreamedRun.tsx`, which streams output and stops the process when the view closes. stdin is closed, so a mise prompt fails instead of hanging.
 - `src/lib/empty-view.tsx` renders the shared mise-not-found / command-failed / empty states for list commands.
 - Commands: `tools`, `use-tool`, `tasks`, `create-task`, `env-vars`, `settings`, `projects`, `daemons`, `doctor`, `menu-bar`. Area helpers live in `src/lib/{tools,tasks,env,settings}.ts`. `src/lib/config-files.ts` predicts which config file a project write (`mise set`, `mise settings set --local`, `mise tasks add`) goes to, so forms can name it.
+- `src/lib/daemons.ts` holds daemon groups (read from `[daemon_groups]` with `mise config get`), the pitchfork helpers (the newest installed pitchfork is run through `mise exec`; it only reads or toggles, never starts the supervisor) and data reset. `src/lib/bootstrap.ts` turns `mise bootstrap status --json` into entries and finds an entry's line in the config files; `src/components/BootstrapStatus.tsx` and `src/components/ProjectChecks.tsx` are the views pushed from the projects and doctor commands.
 - Feature scope follows the VS Code extension `hverlin/mise-vscode`, minus editor-only features (language support, SDK paths for other extensions, launch.json, MCP providers).
 
 ## Conventions

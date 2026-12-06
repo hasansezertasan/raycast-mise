@@ -22,9 +22,9 @@ The choice is shared by all commands and remembered between launches.
 - **Create Task**: Create a TOML task (`mise tasks add`) or an executable file task in `mise-tasks/`.
 - **Show Environment Variables**: The variables mise sets for the project, with the config file or tool each one comes from. Values are hidden until you reveal them. Set and unset variables, copy as `export` lines, and see each `PATH` entry.
 - **Manage Settings**: Every mise setting with its effective value. Configured settings come first. Edit or reset a setting in the global or project config, and open its documentation.
-- **Manage Projects**: Choose and add projects. See each config file and whether it is trusted, then trust, untrust or ignore it. Run `mise install`, `mise fmt`, `mise lock`, project checks and `mise bootstrap` (plan, dry run, or apply).
-- **Manage Daemons**: The [daemons](https://mise.jdx.dev/daemons.html) of the project with their status. Start, stop and restart them, show their logs, open them in the browser.
-- **Run Doctor**: The output of `mise doctor` for the project, plus project checks and `PATH` directories.
+- **Manage Projects**: Choose and add projects. See each config file and whether it is trusted, then trust, untrust or ignore it. Run `mise install`, `mise fmt` and `mise lock`. Show the project checks as a list of passed, failed, blocked and skipped checks with their fix hints (the raw output is one action away). Show the status of every `[bootstrap]` entry and open its definition in the config file, or run `mise bootstrap` (plan, dry run, or apply).
+- **Manage Daemons**: The [daemons](https://mise.jdx.dev/daemons.html) of the project with their status. Start, stop and restart them one by one, as a `[daemon_groups]` group, or all together. Disable and enable a daemon, show its logs, open it in the browser, reveal its data folder in Finder, reset a preset's data (after a confirmation), and open the pitchfork web UI when the supervisor serves it. A failed daemon shows its error, and the menu bar counts it as a problem.
+- **Run Doctor**: The output of `mise doctor` for the project, plus the project checks and `PATH` directories.
 - **Mise Menu Bar**: Missing tools, outdated tools and daemon status of the current project, with quick actions.
 
 Long-running commands (install, tasks, bootstrap) run in the background and stream their output into a Raycast view. Closing the view stops the command; this is also how you end watch mode.
