@@ -8,6 +8,7 @@ import {
   expandHome,
   globalConfigDir,
   listConfigFiles,
+  listDaemons,
   MiseDaemon,
   runMise,
   runMiseJson,
@@ -213,8 +214,17 @@ export async function resettableDataDir(daemon: MiseDaemon, cwd: string): Promis
 export async function resetDaemonData(daemon: MiseDaemon, cwd: string): Promise<void> {
   const dataDir = await resettableDataDir(daemon, cwd);
   if (!dataDir) throw new Error(`${daemon.name} has no data folder that is safe to reset.`);
-  const wasRunning = isRunningStatus(daemon.status);
-  if (wasRunning) await daemonAction("stop", cwd, { id: daemon.id });
+  // the list's status can be old (the daemon may have started since), so ask mise again right before deleting
+  const isRunningNow = async () => {
+    const current = (await listDaemons(cwd)).find((d) => d.id === daemon.id);
+    if (!current) throw new Error(`mise no longer lists ${daemon.name}, so its data was left alone.`);
+    return isRunningStatus(current.status);
+  };
+  const wasRunning = await isRunningNow();
+  if (wasRunning) {
+    await daemonAction("stop", cwd, { id: daemon.id });
+    if (await isRunningNow()) throw new Error(`${daemon.name} is still running, so its data was left alone.`);
+  }
   await rm(dataDir, { recursive: true, force: true });
   if (wasRunning) await daemonAction("start", cwd, { id: daemon.id });
 }
